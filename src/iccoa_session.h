@@ -1,0 +1,215 @@
+/**
+ * @file iccoa_session.h
+ * @brief End-to-end ICCOA CarLink session controller tying together USB AOA Mux,
+ *        AUTH (P-256 + AES-128-GCM), CONTROL (57219), MEDIA (57229), SENSOR (57239),
+ *        WFD RTSP (7236 M1-M7), RTP/MPEG-TS (15550), UIBC (4321), NVDEC, Audio,
+ *        Vehicle HMI/HUD, and VWICCOABridge [16, 59] flag coordination.
+ */
+#ifndef ICCOA_SESSION_H
+#define ICCOA_SESSION_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "iccoa_common.h"
+#include "iccoa_crc_pb.h"
+#include "iccoa_crypto.h"
+#include "iccoa_mpegts.h"
+#include "iccoa_nvdec.h"
+#include "iccoa_audio.h"
+#include "iccoa_vehicle.h"
+#include "iccoa_usb_aoa.h"
+#include "iccoa_cluster_shm.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* VWICCOABridge coordination flags (QNX RAMFS safe flat files under /tmp) */
+#define ICCOA_FLAG_NATIVE59_ENABLE    "/tmp/iccoa_native59_enable"
+#define ICCOA_FLAG_VIDEO_ACTIVE       "/tmp/iccoa_video_active"
+#define ICCOA_FLAG_INTERCEPT          "/tmp/iccoa_probe_intercept"
+#define ICCOA_FLAG_REQUIRE_HB         "/tmp/iccoa_require_hb"
+#define ICCOA_FLAG_QUIET              "/tmp/iccoa_probe_quiet"
+#define ICCOA_FLAG_NO_AUDIO_WATCHDOG  "/tmp/iccoa_no_audio_watchdog"
+
+/* v1.6 P1: Two-stage (L1->L2) post-camera audio silence self-healing watchdog timings */
+#define ICCOA_AUDIO_WD_L1_SILENCE_MS    4500u
+#define ICCOA_AUDIO_WD_L1_PAUSE_GAP_MS  250u
+#define ICCOA_AUDIO_WD_L2_OBSERVE_MS    3500u
+#define ICCOA_AUDIO_WD_L2_COOLDOWN_MS   60000u
+#define ICCOA_AUDIO_WD_L2_MAX_ATTEMPTS  2u
+#define ICCOA_AUDIO_WD_L2_TX_FLUSH_MS   50u
+#define ICCOA_KEYCODE_MEDIA_PLAY        126
+#define ICCOA_KEYCODE_MEDIA_PAUSE       127
+
+/* Cold-start [16, 59] window-switch grace period before VIEW_RECT(0) triggers Background */
+#define ICCOA_VIEW_COLD_GRACE_MS       4000u
+
+/* v1.5 P1 FIX: Debounce transient VIEW_RECT(0) in native59 (popups/AC/animations) so
+ * brief <800ms occlusions NEVER cause 600~780ms audio focus release/reacquire storms! */
+#define ICCOA_VIEW_HIDE_DEBOUNCE_MS    800u
+
+/* v1.5 P0-3 FIX: RTSP M13 SET_PARAMETER wfd_idr_request minimum rate-limit interval */
+#define ICCOA_RTSP_IDR_MIN_INTERVAL_MS 1000u
+
+/* v1.7 Cluster SHM IDR request file poll cadence (100-200ms) */
+#define ICCOA_CLUSTER_IDR_POLL_MS      150u
+
+typedef enum iccoa_session_state {
+    ICCOA_SESS_IDLE           = 0,
+    ICCOA_SESS_MUX_READY      = 1,
+    ICCOA_SESS_AUTHENTICATED  = 2,
+    ICCOA_SESS_RTSP_NEGOTIATE = 3,
+    ICCOA_SESS_STREAMING      = 4,
+    ICCOA_SESS_DISCONNECTING  = 5,
+    ICCOA_SESS_CLOSED         = 6
+} iccoa_session_state_t;
+
+typedef struct iccoa_session_options {
+    const iccoa_config_t *cfg;
+    iccoa_crypto_ctx_t   *crypto;      /* required (initialized & identity loaded) */
+    iccoa_nvdec_t        *nvdec;       /* optional (NULL = headless) */
+    iccoa_audio_t        *audio;       /* optional (NULL = no audio) */
+    iccoa_vehicle_t      *vehicle;     /* optional (NULL = no vehicle/HUD) */
+    iccoa_cluster_shm_t  *cluster_shm; /* optional (NULL = no Display 4 SHM V2 bypass) */
+    uint16_t              probed_vid;  /* optional pre-AOA USB VID for brand detection fallback */
+
+    /* Optional overrides for host unit tests (NULL -> production /tmp paths) */
+    const char           *flag_native59_path;
+    const char           *flag_video_active_path;
+    const char           *flag_intercept_path;
+    const char           *flag_require_hb_path;
+    const char           *flag_quiet_path;
+    const char           *flag_no_audio_watchdog_path;
+    const char           *idr_req_path; /* NULL -> "/tmp/iccoa_idr_req" */
+    uint32_t              usb_idle_timeout_ms; /* 0 -> 12000ms */
+    uint32_t              heartbeat_ms;        /* 0 -> 2000ms */
+    uint32_t              view_grace_ms;       /* 0 -> ICCOA_VIEW_COLD_GRACE_MS (4000ms) */
+    uint32_t              view_hide_debounce_ms;/* 0 -> ICCOA_VIEW_HIDE_DEBOUNCE_MS (800ms) */
+    bool                  disable_bridge_flags;/* true to skip creating /tmp flags */
+
+    /* v1.4 WFD RTSP settling delay & M6-403 adaptive fallback controls */
+    uint32_t              rtsp_activate_delay_ms; /* 0 -> immediate (compat/override); main.c defaults to 800ms */
+    bool                  wfd_disable_audio;      /* true -> M3 replies "wfd_audio_codecs: none" */
+    bool                  wfd_omit_car_mode;      /* true -> M3 omits wfd_car_display_mode & advertises CEA[5] 1280x720p30 only */
+    int                   wfd_profile_stage;      /* adaptive profile stage label (0/1/2) for diagnostics */
+} iccoa_session_options_t;
+
+typedef iccoa_session_options_t iccoa_session_config_t;
+
+typedef struct iccoa_session_stats {
+    iccoa_session_state_t state;
+    bool                  auth_confirmed;
+    bool                  was_quick_reconnect;
+    int32_t               negotiated_work_modes;
+    bool                  rtsp_playing;
+    bool                  rtsp_m6_403;
+    bool                  rtsp_m6_ok;
+    bool                  video_active;
+    bool                  foreground;
+    bool                  veh_occluded;
+    bool                  view_occluded;
+    bool                  view_hide_pending;
+    bool                  carplay_yielded;
+    bool                  phone_call_active;
+    bool                  pending_post_call_reacquire;
+    bool                  mic_active;
+    bool                  clean_disconnect;
+    int                   last_disconnect_reason;
+    bool                  need_usb_soft_reset;
+    bool                  music_playing;
+    bool                  cluster_shm_active;
+    uint8_t               detected_brand_id;
+
+    uint64_t              acks_sent;
+    uint64_t              acks_rx;
+    uint64_t              heartbeats_tx;
+    uint64_t              heartbeats_rx;
+    uint64_t              config_reqs_handled;
+    uint64_t              nav_info_rx;
+    uint64_t              hud_updates;
+    uint64_t              music_info_rx;
+    uint64_t              phone_state_rx;
+    uint64_t              audio_state_rx;
+    uint64_t              mic_state_rx;
+    uint64_t              mic_packets_tx;
+    uint64_t              media_packets_rx;
+    uint64_t              sensor_packets_tx;
+    uint64_t              day_night_tx;
+    uint64_t              fg_bg_tx;
+    uint64_t              custom_keys_tx;
+    uint64_t              uibc_events_tx;
+    uint64_t              rtsp_msgs_rx;
+    uint64_t              rtsp_msgs_tx;
+    uint64_t              idr_reqs_tx;
+    uint64_t              idr_reqs_ok;
+    uint64_t              video_loss_events;
+    uint64_t              media_decrypt_errors;
+    uint64_t              rtp_chunks_rx;
+    uint64_t              audio_wd_l1_triggers;
+    uint64_t              audio_wd_l2_triggers;
+    uint64_t              cluster_idr_reqs;
+    uint64_t              bg_suppressed_for_cluster;
+
+    iccoa_mux_stats_t     mux;
+    iccoa_mpegts_stats_t  mpegts;
+} iccoa_session_stats_t;
+
+typedef struct iccoa_session iccoa_session_t;
+
+/* Lifecycle */
+iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
+                                      const iccoa_session_options_t *opts);
+void             iccoa_session_destroy(iccoa_session_t *sess);
+
+/* Process one incoming Mux frame (for single-threaded/deterministic tests or event loop).
+ * Returns 1 if a frame was processed, 0 on timeout, <0 on disconnect/error. */
+int  iccoa_session_poll_once(iccoa_session_t *sess, uint32_t timeout_ms);
+
+/* Periodic housekeeping tick (MUST be called regularly, e.g. every 5ms):
+ *   - 5ms MPEG-TS idle AUD flush (anti-freeze)
+ *   - 2s encrypted CONTROL Heartbeat
+ *   - 1s SENSOR GearInfo/Lights/LightSensorInfo & video_active heartbeat refresh
+ *   - 12s USB AOA read idle watchdog & usbd_reset_device() self-healing
+ *   - CarPlay interlock absolute yield check */
+int  iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms);
+
+/* Graceful disconnect: sends RTSP TEARDOWN + encrypted CONTROL Disconnect(23),
+ * clears /tmp/iccoa_native59_enable & /tmp/iccoa_video_active, clears HUD if owned,
+ * releases audio focus & NVDEC. */
+void iccoa_session_disconnect(iccoa_session_t *sess);
+
+/* Vehicle / HMI event inputs (wired to iccoa_vehicle callbacks in main.c and callable in tests) */
+void iccoa_session_on_vehicle_status(iccoa_session_t *sess, const iccoa_vehicle_status_t *st);
+void iccoa_session_on_touch(iccoa_session_t *sess, const iccoa_udp_pkt_t *pkt);
+void iccoa_session_on_view_rect(iccoa_session_t *sess, int view_state, int x, int y, int w, int h);
+void iccoa_session_on_power(iccoa_session_t *sess, bool power_off, int reason, int raw_state);
+void iccoa_session_on_key_event(iccoa_session_t *sess, int action, int keycode, int source,
+                                int press_ms, int raw_state);
+
+/* Explicit control & media helpers (also useful in host E2E tests) */
+int  iccoa_session_send_day_night(iccoa_session_t *sess, bool is_night);
+int  iccoa_session_send_foreground(iccoa_session_t *sess, bool foreground);
+int  iccoa_session_send_custom_key(iccoa_session_t *sess, int32_t action, int32_t keycode);
+int  iccoa_session_send_sensor_update(iccoa_session_t *sess, const iccoa_vehicle_status_t *st);
+int  iccoa_session_push_mic_pcm(iccoa_session_t *sess, const uint8_t *pcm_s16le, size_t len_bytes);
+
+/* v1.5 P0-3: Rate-limited (>=1000ms) RTSP M13 SET_PARAMETER wfd_idr_request\r\n keyframe recovery */
+int  iccoa_session_request_idr(iccoa_session_t *sess, const char *reason);
+
+/* v1.6 P0-3: Tightened ADTS frame heuristic validator (used only for unconfigured MEDIA streams) */
+bool iccoa_session_payload_looks_like_adts(const uint8_t *p, size_t len);
+
+/* Direct accessors / snapshots */
+bool                  iccoa_session_is_alive(const iccoa_session_t *sess);
+iccoa_session_state_t iccoa_session_get_state(const iccoa_session_t *sess);
+iccoa_mux_t          *iccoa_session_get_mux(iccoa_session_t *sess);
+void                  iccoa_session_get_stats(iccoa_session_t *sess, iccoa_session_stats_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ICCOA_SESSION_H */
