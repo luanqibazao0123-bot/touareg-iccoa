@@ -1,18 +1,32 @@
 # 大众途锐 CR7（MH2p QNX 6.6）ICCOA CarLink v1.9.2 安装与维护指南
 
-本指南适用于独立纯净版发布包 **`touareg_iccoa_v1.9.2.tar`**（仅包含 ICCOA CarLink 原生守护进程 `touareg_iccoacd`、OSGi 桥接 `VWICCOABridge.jar` 及安装维护脚本，零外部插件依赖）。
+本指南适用于独立纯净版发布包：
+- **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）**：`touareg_iccoa_usb_v1.9.2.zip`（含 `touareg_iccoa_uninstall_usb_v1.9.2.zip` 一键无损卸载包）
+- **终端手动安装/升级包（适合已有 SSH 的车友）**：`touareg_iccoa_v1.9.2.tar`
+
+两种方式均仅包含 ICCOA CarLink 原生守护进程 `touareg_iccoacd`、OSGi 桥接 `VWICCOABridge.jar` 及安装维护脚本，零外部插件依赖。
 
 ---
 
 ## 一、安装前确认
 
-1. 适用车机：大众途锐 CR7（MH2p / QNX 6.6，实车已验证 `MH2p_CN_VWG36_P2878`）。
-2. 需要具备车机 QNX `root` Shell 访问权限（如串口、SSH / Telnet 或 ModKit 终端）。
-3. 手机端：确保已开启系统自带车联组件（三星 CarLife+/CarLink、小米 CarWith、OPPO Car+、vivo Jovi InCar 等），使用支持数据传输的 USB 线连接车机原厂数据 USB 口。
+1. 适用车机：2019–2023 大众途锐 CR7（MH2p / QNX 6.6，实车已验证 `MH2p_CN_VWG36_P2878`）。
+2. 手机端：确保已开启系统自带车联组件（三星 CarLife+/CarLink、小米 CarWith、OPPO Car+、vivo Jovi InCar 等），使用支持数据传输的 USB 线连接车机原厂数据 USB 口。
+3. 无线扩展与蓝牙棒选型请查阅 **[docs/WIRELESS_GUIDE.md](WIRELESS_GUIDE.md)**。
 
 ---
 
-## 二、一键安装 / 无损升级
+## 二、方式 A：单 U 盘免拆直刷（纯原厂车 / 已改装车通用）
+
+1. 准备容量 **≤ 32 GB**、格式为 **FAT32** 的 U 盘。
+2. 下载 **`touareg_iccoa_usb_v1.9.2.zip`**，直接解压到 U 盘第一层根目录（根目录直接可见 `Data/`、`Meta/`、`Mods/`、`Logs/`；macOS 用户务必清除 `._*` 与 `.DS_Store`）。
+3. 发动车辆，将 U 盘插入**前排中控下方或扶手箱的数据 USB 口**（后排口仅充电不可用），等待约 10 秒车机自动进入更新界面并重启完成安装（全程约 2–3 分钟，切勿拔盘或熄火）。
+4. 提示移除介质后拔出 U 盘即可生效，日志自动保存在 U 盘 `Logs/VW_ICCOA_CarLink.log` 与 `Logs/_ModKit_Update.log`。
+5. 如需无损恢复原厂，下载 **`touareg_iccoa_uninstall_usb_v1.9.2.zip`** 按同样步骤插车刷一次即可（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建空文件 `uninstall.txt` 重刷一次）。
+
+---
+
+## 三、方式 B：车机终端一键安装 / 无损升级（适合已有 SSH）
 
 将 `touareg_iccoa_v1.9.2.tar` 拷贝至 SD 卡或 U 盘根目录（以 `/media/sd1` 为例，按车机实际挂载路径替换）：
 

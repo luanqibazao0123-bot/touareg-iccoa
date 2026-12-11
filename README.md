@@ -80,11 +80,22 @@ flowchart LR
 
 ## 快速安装（车机端）
 
-> **安装前提说明**：当前 Release 提供的 `touareg_iccoa_v1.9.2.tar` 为**车机终端（Root Shell / SSH）安装包**，依赖车机具备 `root` Shell 入口与 `/mnt/ota/modkit` 开机自启钩子（因为守护进程需要以 `root` 访问 `/dev/io-usb/io-usb`）。
-> - **已刷入 [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods)（含按需无线 SSH `:2012` 与 ModKit）或 [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit) 的车友**：可直接通过 SSH 或车机终端按下方命令一键刷入，并与原厂/改装 CarPlay 共存。
-> - **纯原厂未改车机**：请先刷入 `MH2p_SD_ModKit`（或 `touareg-cn-carplay-mods`）建立 ModKit 自启与 SSH 入口，再执行下方安装命令。
+本项目在 **[Releases 页面](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v1.9.2)** 同时提供 **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）** 与 **SSH 手动安装包** 两种方式，均与原厂有线/无线 CarPlay 以及 `a78c7/touareg-cn-carplay-mods` 100% 独立共存：
 
-前往本仓库 **[Releases 页面](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases)** 下载最新预编译安装包 `touareg_iccoa_v1.9.2.tar`，拷贝至 SD 卡或 U 盘根目录（或通过 SCP 传至 `/tmp/`，下方以 `/media/sd1` 为例）：
+### 方式一（推荐 · 纯原厂车也可直接刷）：单 U 盘免拆直刷
+
+下载 **[`touareg_iccoa_usb_v1.9.2.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v1.9.2/touareg_iccoa_usb_v1.9.2.zip)**（已内置上游开源 `LawPaul/MH2p_SD_ModKit` 引导框架 + ICCOA v1.9.2 全套程序与 `root` 开机自启守护，无需先装任何其他项目，也无需 SSH）：
+
+1. **准备 U 盘**：容量 **≤ 32 GB**、格式为 **FAT32** 的普通 U 盘（勿用 exFAT / NTFS）；
+2. **解压到 U 盘根目录**：把压缩包内所有文件直接解压到 U 盘**第一层**，确保根目录直接可见 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 用户请删除自动生成的 `._*` 与 `.DS_Store`）；
+3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火）；
+4. **拔盘生效**：提示更新完成 / 移除介质后拔出 U 盘即可使用（勿把刷机 U 盘长期插在车上；刷机日志自动记录在 U 盘 `Logs/VW_ICCOA_CarLink.log`）。
+
+> **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v1.9.2.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v1.9.2/touareg_iccoa_uninstall_usb_v1.9.2.zip)** 解压到 FAT32 U 盘插车刷一次即可 100% 恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
+
+### 方式二（已有 SSH / Root Shell 的车友）：终端 `.tar` 安装或升级
+
+若车机已安装 `touareg-cn-carplay-mods`（自带按需无线 SSH `:2012`）或 `MH2p_SD_ModKit`，可直接下载 **`touareg_iccoa_v1.9.2.tar`** 拷至 U 盘或通过 SCP 传至 `/tmp/` 后执行：
 
 ```sh
 cd /tmp
@@ -96,9 +107,9 @@ sh /tmp/touareg_iccoa_v1.9.2/install_iccoa.sh
 1. 首次备份原厂 `smartphone_integrator.json` 与 `bundles.properties` 至 `/mnt/persist_new/backup/`（永不覆盖原始备份）；
 2. 保留大众原厂 `##` 注释并幂等写入 15 条 ICCOA 品牌 USB 规则（绝不触碰 Apple `0x05AC`）；
 3. 分配独立不冲突的 OSGi 槽位（`>= 111`）并部署 `VWICCOABridge.jar` 与 `touareg_iccoacd`；
-4. 若检测到 ModKit 环境，自动安装 `root` 开机自启守护脚本，校验全部尺寸无误后将分区回挂只读并软重启生效。
+4. 安装 `/mnt/ota/modkit/Mods/VW_ICCOA_CarLink/Persist/install.sh` 以 `root` 权限开机自启守护，校验全部尺寸无误后安全重启生效。
 
-### 诊断、免重启急救与一键卸载
+### 诊断、免重启急救与终端卸载
 
 ```sh
 # 查看完整运行状态、进程、USB、OSGi 与最近日志
@@ -112,6 +123,25 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
 
 ---
 
+## 无线方案与蓝牙接收器选型指南
+
+> **为什么途锐原车不能纯软件开无线 ICCOA？** 实测原厂固件 `connectivity.json` 关闭了原生 BLE（`"leSupported": false`），而 ICCOA 无线发现强制要求车机发 BLE `0xFCFB` 广播并下发车机 5GHz Wi-Fi 凭证。好在车机原厂自带 5GHz 热点（`bcm0`），只需要补一块极简 BLE 敲门硬件即可。
+
+根据需求有 **3 条无线方案** 可选（完整芯片对比、验货步骤与避坑清单见 **[docs/WIRELESS_GUIDE.md](docs/WIRELESS_GUIDE.md)**）：
+
+| 方案 | 当前状态 | 参考硬件与型号 | 价格 | 说明与避坑 |
+| :--- | :---: | :--- | :---: | :--- |
+| **A. 成品「CarPlay 转无线 CarLink」盒子** | **现在立刻可用** | 车连易、君用等明确支持 **CarPlay 转无线 ICCOA CarLink** 的品牌型号 | 150–350 元 | 插上即用、免折腾；⚠️ **勿买几十元仅支持有线 CarLife / Android Auto 的便宜棒**（协议不互通）；会占用原厂 CarPlay 通道。 |
+| **B. 现代 USB 蓝牙 5.0 / 5.3 接收器成品**（小棒免刷固件） | **`v2.0` 原生无线规划**（`v1.9.2` 暂未含无线驱动） | 首选 **Realtek `RTL8761B` / `RTL8761BU` / `RTL8761BW`**（硬件 ID `VID_0BDA`）：<br>• **绿联 CM390**（蓝牙 5.0，`RTL8761B`）<br>• **奥睿科 BTA-508**（蓝牙 5.0，`RTL8761B`）<br>• **TP-Link UB500 / UB5A**（蓝牙 5.0，`RTL8761B`）<br>• **华硕 USB-BT500**（蓝牙 5.0，`RTL8761BU`）<br>• **绿联 CM591** / **TP-Link UB500 Plus**（蓝牙 5.3，选购时确认 Realtek `VID_0BDA` 批次） | 20–35 元 | **替代已停产高仿泛滥的老旧蓝牙 4.0（`CSR8510`）**；开源固件成熟，小棒买来免刷机直插车机空闲 USB 口，待 `v2.0` 上线后由车机驱动发 BLE 敲门并复用原车 5GHz Wi-Fi 硬解。<br>⚠️ 避坑 5–15 元无牌杂牌棒及非标私有 5.4 芯片（如炬芯 `ATS2851` / `BR8651`）。 |
+| **C. 带壳 ESP32-S3 / ESP32-C3 迷你 USB-A 直插棒** | **`v2.0` 原生无线规划**（最稳推荐） | `ESP32-S3 USB Dongle 带外壳`、`LilyGO T-Dongle-S3`、`ESP32-C3 迷你 USB-A 带壳直插`（原生 USB 或 CP2102，避开 CH340） | 15–35 元 | 乐鑫原厂芯片零假货，自带商用级 BLE 5.0（NimBLE）协议栈；电脑 10 秒刷入一次 BLE 敲门固件后永久插车机空闲 USB 口即可。 |
+
+### 蓝牙接收器验货与车载使用方法（简版，详见 [docs/WIRELESS_GUIDE.md](docs/WIRELESS_GUIDE.md)）
+1. **电脑 10 秒验芯片**：买到蓝牙棒后先插 Windows 电脑 → 「设备管理器」→「蓝牙」→ 右键设备「属性 → 详细信息 → 硬件 Id」，确认包含 **`VID_0BDA`**（正版 Realtek `RTL8761B/BU/BW` 家族，非山寨芯片）；
+2. **车载插入位置**：直接插在途锐**前排中控下方或扶手箱的空闲 USB 数据口**（**不要插后排纯充电口**，不要接集线器；另一个前排 USB 口仍可正常插线充电或走有线模式）；
+3. **无线配对与日常连接（`v2.0` 无线版上线后）**：蓝牙小棒仅负责发 BLE 广播并交接车机 5GHz Wi-Fi，**完全不碰原车蓝牙 HFP 通话与无线 CarPlay**；手机开启蓝牙和 Wi-Fi，打开系统自带车联（三星车联 / 小米 CarWith / OPPO Car+ / vivo Jovi InCar）搜索连接即可自动切入 5GHz 直连投屏，后续上车无感自动回连。
+
+---
+
 ## 仓库目录结构
 
 ```text
@@ -119,10 +149,10 @@ touareg-iccoa/
 ├── src/                  # QNX 6.6 ARMv7 C11 守护进程核心源码 (touareg_iccoacd v1.9.2)
 ├── java_bridge/          # IBM J9 Java 1.4 OSGi 桥接模块源码、单测与字节码审计器
 ├── tests/                # 4 套 C11 主机单元测试与 S26U 端到端协议仿真套件
-├── deploy/               # 纯 POSIX QNX 安装、卸载、诊断与 ModKit 自启守护脚本
-├── tools/                # 主机测试编译、QNX ARMv7 交叉编译、USTAR 发布打包脚本
+├── deploy/               # 纯 POSIX QNX 安装、卸载、诊断、ModKit 自启与单 U 盘刷机脚本
+├── tools/                # 主机测试编译、QNX ARMv7 交叉编译、USTAR 与单 U 盘直刷打包脚本
 ├── third_party/          # 精简版 mbedTLS 3.6.2 与 FAAD2 2.11 开源依赖
-├── docs/                 # 安装维护指南与演示媒体资源目录
+├── docs/                 # 安装维护指南、无线选型指南与实车演示媒体目录
 ├── CHANGELOG.md          # 版本更新记录
 └── LICENSE               # GNU GPL v2.0 开源协议
 ```
@@ -165,6 +195,10 @@ QNX_SYSROOT=/path/to/qnx-sysroot python tools/build_qnx.py
 
 # 打包纯 POSIX USTAR 发布包 dist/touareg_iccoa_v1.9.2.tar（含隐私与完整性门禁）
 python tools/package_release.py
+
+# 打包纯原厂单 U 盘免拆直刷安装包与一键卸载包（需准备 LF 检出的 LawPaul/MH2p_SD_ModKit）
+git clone -c core.autocrlf=false --depth 1 https://github.com/LawPaul/MH2p_SD_ModKit.git /tmp/MH2p_SD_ModKit
+python tools/package_usb_modkit.py --modkit-dir /tmp/MH2p_SD_ModKit
 ```
 
 ---
@@ -187,4 +221,4 @@ python tools/package_release.py
 - **驾驶安全与隐私提醒**：
   - 安装、卸载与调试仅限停车状态下进行，**行车期间严禁操作车机调试接口或非导航类界面**，车速、挡位与告警灯请始终以原车仪表为准，并严格遵守当地交通法规；
   - 反馈问题附带日志时，**严禁公开上传本车 `/mnt/persist_new/backup/` 原厂备份目录**或包含个人隐私与车辆识别信息的文件。
-- **开源许可**：本项目基于 **[GNU General Public License v2.0](LICENSE)** 开源发布，内置第三方开源库 [FAAD2 2.11](third_party/faad2/COPYING)（GPL-2.0）与 [mbedTLS 3.6.2](third_party/mbedtls/LICENSE)（Apache-2.0 / GPL-2.0）。
+- **开源许可**：本项目核心源码与脚本基于 **[GNU General Public License v2.0](LICENSE)** 开源发布，内置第三方开源库 [FAAD2 2.11](third_party/faad2/COPYING)（GPL-2.0）与 [mbedTLS 3.6.2](third_party/mbedtls/LICENSE)（Apache-2.0 / GPL-2.0）；单 U 盘直刷发布包中的 `Data/` 与 `Meta/` 引导框架原样引自上游开源项目 **[LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit)**，遵循其原始 **CC BY-NC-SA 4.0（非商业）** 协议（完整协议文本随包附于 `LICENSE_MH2P_SD_MODKIT.md`）。
