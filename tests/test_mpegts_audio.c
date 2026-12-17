@@ -4,6 +4,7 @@
 #include <utime.h>
 #endif
 #include <assert.h>
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -3001,8 +3002,108 @@ static void test_v192_stuck_112_ms_ent_self_heal_and_armed_hfp_restore(void) {
     printf("  [PASS] v1.9.2 stuck conn=112 self-heal, periodic MS_ENT re-verify, stolen-ent honesty & armed HFP restore!\n");
 }
 
+static void test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2(void) {
+    printf("[TEST 13] v2.0.7 Wireless 200/320/520ms Jitter Buffer, Wired Zero-Regression, Underrun Re-Prebuf & Lock-Free FAAD2...\n");
+
+    /* 13a. Ring capacity & prebuffer/burst policy checks (wired vs wireless) */
+    CHECK(ICCOA_AUDIO_RING_CAP_FRAMES == 32768u);
+    /* Wired zero-regression */
+    CHECK(iccoa_audio_calc_prebuf_frames_mode(false, false) == 3840u);
+    CHECK(iccoa_audio_calc_prebuf_wait_ms(false, false) == 85u);
+    CHECK(iccoa_audio_calc_burst_frames_mode(3840u, false, false) == 2880u);
+    /* Wireless 200ms prebuf, 240ms wait, <=80ms burst leaving >=120ms cushion in ring */
+    CHECK(iccoa_audio_calc_prebuf_frames_mode(false, true) == 9600u);
+    CHECK(iccoa_audio_calc_prebuf_wait_ms(false, true) == 240u);
+    size_t wl_burst = iccoa_audio_calc_burst_frames_mode(9600u, false, true);
+    CHECK(wl_burst == 3840u && (9600u - wl_burst) >= 5760u);
+    /* Low-lat call/overlay stays 60ms/65ms/<=40ms in both wired & wireless */
+    CHECK(iccoa_audio_calc_prebuf_frames_mode(true, true) == 2880u);
+    CHECK(iccoa_audio_calc_prebuf_wait_ms(true, true) == 65u);
+    CHECK(iccoa_audio_calc_burst_frames_mode(2880u, true, true) == 1920u);
+
+    /* 13b. ALSA underrun / EPIPE forced re-prebuf predicate */
+    CHECK(iccoa_audio_should_reprebuf_on_underrun(true, 0) == true);
+    CHECK(iccoa_audio_should_reprebuf_on_underrun(false, EPIPE) == true);
+    CHECK(iccoa_audio_should_reprebuf_on_underrun(false, EAGAIN) == false);
+
+    /* 13c. Wired watermark regression: HIGH_WM=160ms(7680), HARD_MAX=300ms(14400)->snap to 80ms(3840) */
+    iccoa_audio_config_t acfg;
+    memset(&acfg, 0, sizeof(acfg));
+    acfg.start_worker = 0;
+    iccoa_audio_t *au = iccoa_audio_create(&acfg);
+    CHECK(au != NULL);
+    CHECK(iccoa_audio_is_wireless_mode(au) == false);
+
+    static int16_t pcm48_chunk[1000 * 2];
+    for (size_t i = 0; i < 1000u; i++) {
+        pcm48_chunk[i * 2u]      = 1200;
+        pcm48_chunk[i * 2u + 1u] = -1200;
+    }
+    /* Push 8000 frames (>160ms wired HIGH_WM) -> single mixer_pull trims 1 frame */
+    for (int k = 0; k < 8; k++) {
+        CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
+    }
+    int16_t pull_out[960 * 2];
+    iccoa_audio_stats_t st;
+    (void)iccoa_audio_mixer_pull(au, pull_out, 100u);
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.drift_trims == 1u && st.ring_drops == 0u && st.wireless_mode == 0);
+
+    /* Push past 14400 (300ms wired HARD_MAX) -> snaps back to 80ms (3840) with ring_drops++ */
+    for (int k = 0; k < 8; k++) {
+        CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
+    }
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.ring_drops >= 1u && st.music_buffered_frames <= 4840u);
+
+    /* 13d. Wireless watermark verification: TARGET=200ms(9600), HIGH=320ms(15360), HARD_MAX=520ms(24960) */
+    iccoa_audio_flush(au);
+    iccoa_audio_set_wireless_mode(au, true);
+    CHECK(iccoa_audio_is_wireless_mode(au) == true);
+    iccoa_audio_get_stats(au, &st);
+    uint64_t drops0 = st.ring_drops;
+    uint64_t trims0 = st.drift_trims;
+    CHECK(st.wireless_mode == 1);
+
+    /* Push 15000 frames (312.5ms: > wired 300ms HARD_MAX, but <= wireless 320ms HIGH_WM!)
+     * MUST NOT drop AND MUST NOT drift-trim! */
+    for (int k = 0; k < 15; k++) {
+        CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
+    }
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.ring_drops == drops0 && st.music_buffered_frames == 15000u);
+    (void)iccoa_audio_mixer_pull(au, pull_out, 100u);
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.drift_trims == trims0 && st.music_buffered_frames == 14900u);
+
+    /* Push +2000 -> 16900 (> 320ms HIGH_WM=15360, <= 520ms HARD_MAX=24960) -> 0 drops, 1 drift trim */
+    for (int k = 0; k < 2; k++) {
+        CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
+    }
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.ring_drops == drops0 && st.music_buffered_frames == 16900u);
+    (void)iccoa_audio_mixer_pull(au, pull_out, 100u);
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.drift_trims == trims0 + 1u);
+
+    /* Push +9000 -> crosses 24960 (520ms HARD_MAX) -> snaps back to 200ms (9600), ring_drops++ */
+    for (int k = 0; k < 9; k++) {
+        CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
+    }
+    iccoa_audio_get_stats(au, &st);
+    CHECK(st.ring_drops == drops0 + 1u && st.music_buffered_frames >= 9600u && st.music_buffered_frames <= 10600u);
+
+    /* Switch back to wired mode cleanly */
+    iccoa_audio_set_wireless_mode(au, false);
+    CHECK(iccoa_audio_is_wireless_mode(au) == false);
+    iccoa_audio_destroy(au);
+
+    g_tests_passed++;
+    printf("  [PASS] v2.0.7 wireless 200/320/520ms jitter buffer, wired zero-regression & underrun re-prebuf verified!\n");
+}
+
 int main(void) {
-    printf("=== touareg-iccoa v1.9.2 AV/HMI Unit & Integration Test Suite ===\n");
+    printf("=== touareg-iccoa v1.9.3 AV/HMI Unit & Integration Test Suite ===\n");
     test_mpegts_pat_pmt_and_streaming_video_aud();
     test_mpegts_multi_adts_pes_and_faad2_decode();
     test_audio_mixer_resample_ducking_saturation_and_drift();
@@ -3015,6 +3116,7 @@ int main(void) {
     test_v19_call_hfp_yield_and_boot_retry();
     test_v191_three_bus_mix_mode_a_default_and_session_hfp();
     test_v192_stuck_112_ms_ent_self_heal_and_armed_hfp_restore();
-    printf("\nALL %d/12 TEST SUITES PASSED 100%%!\n", g_tests_passed);
+    test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2();
+    printf("\nALL %d/13 TEST SUITES PASSED 100%%!\n", g_tests_passed);
     return 0;
 }

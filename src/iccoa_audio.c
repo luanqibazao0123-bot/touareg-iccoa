@@ -550,14 +550,16 @@ typedef struct {
     size_t   head; /* frame index */
     size_t   tail; /* frame index */
     size_t   used; /* buffered stereo frames */
+} iccoa_pcm_bus_t;
 
-    /* Exact rational phase-continuous linear resampler state (zero FP drift!) */
+/* Exact rational phase-continuous linear resampler state (protected by dec_mx, outside ctx->mx!) */
+typedef struct {
     int      last_rate;
     int      has_prev;
     int16_t  prev_l;
     int16_t  prev_r;
     uint32_t phase_num; /* 0 .. ICCOA_AUDIO_OUT_RATE - 1 */
-} iccoa_pcm_bus_t;
+} iccoa_resamp_state_t;
 
 typedef struct {
     int16_t  samples[ICCOA_AUDIO_TEL_RING_CAP];
@@ -577,11 +579,25 @@ typedef struct {
 } iccoa_aac_dec_t;
 
 struct iccoa_audio {
+    au_mutex_t      dec_mx; /* Strict lock order: dec_mx -> mx (playback worker NEVER takes dec_mx!) */
     au_mutex_t      mx;
 
-    /* FAAD2 decoders (independent for WFD music and MEDIA overlay so sample rates never clash) */
+    /* FAAD2 decoders (protected by dec_mx so decoding NEVER blocks prio-12 ALSA playback!) */
     iccoa_aac_dec_t wfd_aac;
     iccoa_aac_dec_t media_aac;
+
+    /* Per-bus resampler states (protected by dec_mx, outside ctx->mx!) */
+    iccoa_resamp_state_t music_rs;
+    iccoa_resamp_state_t voice_rs;
+    iccoa_resamp_state_t ring_rs;
+    iccoa_resamp_state_t prompt_rs;
+
+    /* Cached decoded AAC format mirrored under ctx->mx for lock-safe stats */
+    int             aac_sample_rate_cached;
+    int             aac_channels_cached;
+
+    /* v2.0.7: 0 = wired 80/160/300ms (zero regression), 1 = wireless 200/320/520ms */
+    int             wireless_mode;
 
     /* Independent 48kHz stereo software mixer buses (v1.9.1: split overlay into voice/ring/prompt
      * so concurrent S26U type=2/4/5 streams mix in parallel on the same timeline at 1.00x rate!)
@@ -763,24 +779,54 @@ static void bus_reset(iccoa_pcm_bus_t *b) {
     b->head = 0;
     b->tail = 0;
     b->used = 0;
-    b->has_prev = 0;
-    b->phase_num = 0u;
+}
+
+static void resamp_reset(iccoa_resamp_state_t *rs) {
+    if (!rs) return;
+    rs->last_rate = 0;
+    rs->has_prev  = 0;
+    rs->prev_l    = 0;
+    rs->prev_r    = 0;
+    rs->phase_num = 0u;
+}
+
+static inline size_t au_music_target_wm_locked(const iccoa_audio_t *ctx) {
+    return (ctx && ctx->wireless_mode) ? (size_t)ICCOA_AUDIO_WL_TARGET_WM_FRAMES
+                                       : (size_t)ICCOA_AUDIO_TARGET_WM_FRAMES;
+}
+
+static inline size_t au_music_high_wm_locked(const iccoa_audio_t *ctx) {
+    return (ctx && ctx->wireless_mode) ? (size_t)ICCOA_AUDIO_WL_HIGH_WM_FRAMES
+                                       : (size_t)ICCOA_AUDIO_HIGH_WM_FRAMES;
+}
+
+static inline size_t au_music_hard_max_locked(const iccoa_audio_t *ctx) {
+    return (ctx && ctx->wireless_mode) ? (size_t)ICCOA_AUDIO_WL_HARD_MAX_FRAMES
+                                       : (size_t)ICCOA_AUDIO_HARD_MAX_FRAMES;
 }
 
 static void bus_push_48k_stereo(iccoa_pcm_bus_t *b, const int16_t *lr, size_t frames,
+                                size_t target_wm, size_t hard_max,
                                 uint64_t *ring_drops) {
     if (!b || !lr || frames == 0) return;
 
-    /* Overflow protection: cap at HARD_MAX and snap to TARGET_WM so latency never builds to 1s+ */
+    if (target_wm == 0u || target_wm >= ICCOA_AUDIO_RING_CAP_FRAMES) {
+        target_wm = ICCOA_AUDIO_TARGET_WM_FRAMES;
+    }
+    if (hard_max <= target_wm || hard_max > ICCOA_AUDIO_RING_CAP_FRAMES) {
+        hard_max = ICCOA_AUDIO_HARD_MAX_FRAMES;
+    }
+
+    /* Overflow protection: cap at hard_max and snap to target_wm so latency never builds unbounded */
     if (frames >= ICCOA_AUDIO_RING_CAP_FRAMES) {
-        lr += (frames - ICCOA_AUDIO_TARGET_WM_FRAMES) * 2u;
-        frames = ICCOA_AUDIO_TARGET_WM_FRAMES;
+        lr += (frames - target_wm) * 2u;
+        frames = target_wm;
         b->head = 0;
         b->tail = 0;
         b->used = 0;
         if (ring_drops) (*ring_drops)++;
-    } else if (b->used + frames > ICCOA_AUDIO_HARD_MAX_FRAMES) {
-        size_t keep = (ICCOA_AUDIO_TARGET_WM_FRAMES > frames) ? (ICCOA_AUDIO_TARGET_WM_FRAMES - frames) : 0u;
+    } else if (b->used + frames > hard_max) {
+        size_t keep = (target_wm > frames) ? (target_wm - frames) : 0u;
         if (b->used > keep) {
             size_t drop = b->used - keep;
             b->head = (b->head + drop) % ICCOA_AUDIO_RING_CAP_FRAMES;
@@ -800,61 +846,50 @@ static void bus_push_48k_stereo(iccoa_pcm_bus_t *b, const int16_t *lr, size_t fr
     b->used += frames;
 }
 
-/* Linear resampler (any rate -> 48000Hz) + mono->stereo upmix -> pushes into 48kHz stereo bus */
-static size_t bus_push_resampled(iccoa_pcm_bus_t *b, int src_rate, int src_ch,
-                                 const int16_t *in_pcm, size_t in_frames,
-                                 uint64_t *ring_drops) {
-    if (!b || !in_pcm || in_frames == 0) return 0;
+/* Pure CPU phase-continuous linear resampler (any rate -> 48kHz stereo); runs OUTSIDE ctx->mx under dec_mx! */
+static size_t resamp_to_48k_stereo(iccoa_resamp_state_t *rs, int src_rate, int src_ch,
+                                   const int16_t *in_pcm, size_t in_frames,
+                                   int16_t *out_lr, size_t out_cap_frames) {
+    if (!rs || !in_pcm || !out_lr || in_frames == 0 || out_cap_frames == 0) return 0;
     if (src_rate < 8000 || src_rate > 96000) src_rate = (int)ICCOA_AUDIO_OUT_RATE;
     if (src_ch != 1 && src_ch != 2) src_ch = 2;
 
-    /* Fast path: exact 48kHz stereo -> 1:1 copy */
     if (src_rate == (int)ICCOA_AUDIO_OUT_RATE && src_ch == 2) {
-        bus_push_48k_stereo(b, in_pcm, in_frames, ring_drops);
-        b->last_rate = src_rate;
-        b->prev_l = in_pcm[(in_frames - 1u) * 2u];
-        b->prev_r = in_pcm[(in_frames - 1u) * 2u + 1u];
-        b->has_prev = 1;
-        b->phase_num = 0u;
-        return in_frames;
+        size_t copy_n = (in_frames <= out_cap_frames) ? in_frames : out_cap_frames;
+        memcpy(out_lr, in_pcm, copy_n * 2u * sizeof(int16_t));
+        rs->last_rate = src_rate;
+        rs->prev_l = in_pcm[(in_frames - 1u) * 2u];
+        rs->prev_r = in_pcm[(in_frames - 1u) * 2u + 1u];
+        rs->has_prev = 1;
+        rs->phase_num = 0u;
+        return copy_n;
     }
 
-    if (b->last_rate != src_rate) {
-        b->last_rate = src_rate;
-        b->has_prev = 0;
-        b->phase_num = 0u;
+    if (rs->last_rate != src_rate) {
+        rs->last_rate = src_rate;
+        rs->has_prev = 0;
+        rs->phase_num = 0u;
     }
 
-    /* Fast path: exact 48kHz mono -> stereo duplicate */
     if (src_rate == (int)ICCOA_AUDIO_OUT_RATE && src_ch == 1) {
-        int16_t tmp[1024 * 2];
-        size_t done = 0;
-        while (done < in_frames) {
-            size_t chunk = in_frames - done;
-            if (chunk > 1024u) chunk = 1024u;
-            for (size_t i = 0; i < chunk; i++) {
-                int16_t s = in_pcm[done + i];
-                tmp[i * 2u]      = s;
-                tmp[i * 2u + 1u] = s;
-            }
-            bus_push_48k_stereo(b, tmp, chunk, ring_drops);
-            done += chunk;
+        size_t copy_n = (in_frames <= out_cap_frames) ? in_frames : out_cap_frames;
+        for (size_t i = 0; i < copy_n; i++) {
+            int16_t s = in_pcm[i];
+            out_lr[i * 2u]      = s;
+            out_lr[i * 2u + 1u] = s;
         }
-        b->prev_l = b->prev_r = in_pcm[in_frames - 1u];
-        b->has_prev = 1;
-        return in_frames;
+        rs->prev_l = rs->prev_r = in_pcm[in_frames - 1u];
+        rs->has_prev = 1;
+        return copy_n;
     }
 
-    /* Exact rational integer phase-continuous linear resampler (zero FP drift, zero softfp cost!) */
     const uint32_t out_rate = ICCOA_AUDIO_OUT_RATE;
     const uint32_t step_num = (uint32_t)src_rate;
-    uint32_t phase = b->phase_num;
+    uint32_t phase = rs->phase_num;
     size_t idx = 0;
-    int16_t tmp[1024 * 2];
     size_t out_n = 0;
-    size_t total_out = 0;
 
-    while (idx < in_frames) {
+    while (idx < in_frames && out_n < out_cap_frames) {
         size_t i1 = (idx + 1u < in_frames) ? (idx + 1u) : idx;
         int16_t l0 = (src_ch == 1) ? in_pcm[idx] : in_pcm[idx * 2u];
         int16_t r0 = (src_ch == 1) ? in_pcm[idx] : in_pcm[idx * 2u + 1u];
@@ -863,14 +898,9 @@ static size_t bus_push_resampled(iccoa_pcm_bus_t *b, int src_rate, int src_ch,
 
         int32_t lo = (int32_t)l0 + (int32_t)(((int64_t)(l1 - l0) * (int64_t)phase) / (int64_t)out_rate);
         int32_t ro = (int32_t)r0 + (int32_t)(((int64_t)(r1 - r0) * (int64_t)phase) / (int64_t)out_rate);
-        tmp[out_n * 2u]      = (int16_t)lo;
-        tmp[out_n * 2u + 1u] = (int16_t)ro;
+        out_lr[out_n * 2u]      = (int16_t)lo;
+        out_lr[out_n * 2u + 1u] = (int16_t)ro;
         out_n++;
-        total_out++;
-        if (out_n == 1024u) {
-            bus_push_48k_stereo(b, tmp, out_n, ring_drops);
-            out_n = 0;
-        }
 
         phase += step_num;
         while (phase >= out_rate) {
@@ -878,15 +908,12 @@ static size_t bus_push_resampled(iccoa_pcm_bus_t *b, int src_rate, int src_ch,
             idx++;
         }
     }
-    if (out_n > 0) {
-        bus_push_48k_stereo(b, tmp, out_n, ring_drops);
-    }
 
-    b->phase_num = phase;
-    b->prev_l = (src_ch == 1) ? in_pcm[in_frames - 1u] : in_pcm[(in_frames - 1u) * 2u];
-    b->prev_r = (src_ch == 1) ? in_pcm[in_frames - 1u] : in_pcm[(in_frames - 1u) * 2u + 1u];
-    b->has_prev = 1;
-    return total_out;
+    rs->phase_num = phase;
+    rs->prev_l = (src_ch == 1) ? in_pcm[in_frames - 1u] : in_pcm[(in_frames - 1u) * 2u];
+    rs->prev_r = (src_ch == 1) ? in_pcm[in_frames - 1u] : in_pcm[(in_frames - 1u) * 2u + 1u];
+    rs->has_prev = 1;
+    return out_n;
 }
 
 /* Pull 1 stereo frame from bus (returns 1 if available, 0 if empty) */
@@ -903,9 +930,10 @@ static inline int bus_pop_one(iccoa_pcm_bus_t *b, int16_t *l, int16_t *r) {
     return 1;
 }
 
-/* Smooth anti-drift micro-trim: when buffered watermark exceeds 160ms, discard 1 stereo frame per pull */
-static inline int bus_check_drift_trim(iccoa_pcm_bus_t *b, uint64_t *drift_trims) {
-    if (b->used > ICCOA_AUDIO_HIGH_WM_FRAMES) {
+/* Smooth anti-drift micro-trim: when buffered watermark exceeds high_wm (160ms wired / 320ms wireless),
+ * discard 1 stereo frame per pull */
+static inline int bus_check_drift_trim(iccoa_pcm_bus_t *b, size_t high_wm, uint64_t *drift_trims) {
+    if (b->used > high_wm) {
         b->head = (b->head + 1u) % ICCOA_AUDIO_RING_CAP_FRAMES;
         b->used--;
         if (drift_trims) (*drift_trims)++;
@@ -1007,6 +1035,13 @@ static iccoa_pcm_bus_t *au_select_overlay_bus(iccoa_audio_t *ctx, iccoa_audio_st
     if (is_call_voice_stream(st)) return &ctx->voice_bus;
     if (st == ICCOA_AUDIO_STREAM_RING) return &ctx->ring_bus;
     return &ctx->prompt_bus;
+}
+
+static iccoa_resamp_state_t *au_select_resamp_state(iccoa_audio_t *ctx, iccoa_audio_stream_type_t st) {
+    if (!is_overlay_stream(st)) return &ctx->music_rs;
+    if (is_call_voice_stream(st)) return &ctx->voice_rs;
+    if (st == ICCOA_AUDIO_STREAM_RING) return &ctx->ring_rs;
+    return &ctx->prompt_rs;
 }
 
 static void au_record_call_voice_nz_locked(iccoa_audio_t *ctx, int peak, int sr, int ch, uint64_t now_m) {
@@ -2810,8 +2845,8 @@ static void close_tel_alsa_worker(iccoa_audio_t *ctx) {
 static void *playback_worker_main(void *arg) {
     iccoa_audio_t *ctx = (iccoa_audio_t *)arg;
     au_boost_thread_prio_qnx(2, "playback");
-    int16_t mix_buf[960 * 2 * 3]; /* up to 60ms (3 x 20ms) @ 48kHz stereo for startup prefill burst */
-    int16_t mono_buf[960 * 3];
+    int16_t mix_buf[3840 * 2];    /* up to 80ms (4 x 20ms) @ 48kHz stereo for wireless startup burst */
+    int16_t mono_buf[3840];
     int16_t tel_buf[320];         /* 20ms @ 16kHz mono for /dev/snd/TEL6 */
     bool need_prebuf = true;
     bool burst_prefill_on_start = true;
@@ -2982,7 +3017,7 @@ static void *playback_worker_main(void *arg) {
              * bound yet" first 8s) and ALSA is not opened yet, NEVER open/write MPL8 prematurely
              * (eliminates 29/43 boot underruns!). Keep rings fresh <= 80ms and wait cleanly for retry. */
             if (!ctx->focus_held && ctx->pcm == NULL) {
-                au_trim_bus_to_wm_locked(&ctx->music_bus, ICCOA_AUDIO_TARGET_WM_FRAMES);
+                au_trim_bus_to_wm_locked(&ctx->music_bus, au_music_target_wm_locked(ctx));
                 au_trim_bus_to_wm_locked(&ctx->voice_bus, ICCOA_AUDIO_TARGET_WM_FRAMES);
                 au_trim_bus_to_wm_locked(&ctx->ring_bus, ICCOA_AUDIO_TARGET_WM_FRAMES);
                 au_trim_bus_to_wm_locked(&ctx->prompt_bus, ICCOA_AUDIO_TARGET_WM_FRAMES);
@@ -3052,16 +3087,17 @@ static void *playback_worker_main(void *arg) {
                 break;
             }
 
-            /* v1.9.1 P0-C2 Startup prebuffer smoothing:
-             *   - Music: 80ms (3840 frames) / max wait 85ms (0 urun verified on car!)
-             *   - Call/Ring/TTS: 60ms (2880 frames) / max wait 65ms (absorbs 40ms S26U packets!). */
+            /* v1.9.1 / v2.0.7 Startup prebuffer smoothing:
+             *   - Wired Music:    80ms (3840 frames) / max wait 85ms (0 urun verified on car!)
+             *   - Wireless Music: 200ms (9600 frames) / max wait 240ms (burst <=80ms -> >=120ms ring cushion!)
+             *   - Call/Ring/TTS:  60ms (2880 frames) / max wait 65ms (absorbs 40ms S26U packets!). */
             bool is_low_lat = (au_is_call_duplex_locked(ctx, now_m) != 0) ||
                               (au_max_overlay_used_locked(ctx) > 0u) ||
                               (ctx->overlay_hint_mask != 0);
-            size_t prebuf_target = iccoa_audio_calc_prebuf_frames(is_low_lat);
+            bool wl_mode = (ctx->wireless_mode != 0);
+            size_t prebuf_target = iccoa_audio_calc_prebuf_frames_mode(is_low_lat, wl_mode);
             if (need_prebuf && avail < prebuf_target) {
-                uint64_t wait_cap = is_low_lat ? (uint64_t)ICCOA_AUDIO_PREBUF_CALL_WAIT_MS
-                                               : (uint64_t)ICCOA_AUDIO_PREBUF_MUSIC_WAIT_MS;
+                uint64_t wait_cap = (uint64_t)iccoa_audio_calc_prebuf_wait_ms(is_low_lat, wl_mode);
                 uint64_t pre_deadline = now_m + wait_cap;
                 while (!ctx->pb_stop && !ctx->flush_req && !ctx->focus_release_req &&
                        !ctx->tel_probe_req && !ctx->tel_release_req && !ctx->ms_ent_refresh_req &&
@@ -3072,7 +3108,8 @@ static void *playback_worker_main(void *arg) {
                     bool cur_low_lat = (au_is_call_duplex_locked(ctx, cur_m) != 0) ||
                                        (au_max_overlay_used_locked(ctx) > 0u) ||
                                        (ctx->overlay_hint_mask != 0);
-                    prebuf_target = iccoa_audio_calc_prebuf_frames(cur_low_lat);
+                    wl_mode = (ctx->wireless_mode != 0);
+                    prebuf_target = iccoa_audio_calc_prebuf_frames_mode(cur_low_lat, wl_mode);
                     avail = au_max_avail_locked(ctx);
                     if (avail >= prebuf_target) break;
                     if (cur_low_lat && !is_low_lat) {
@@ -3100,12 +3137,12 @@ static void *playback_worker_main(void *arg) {
                 need_prebuf = false;
             }
 
-            /* v1.9.1 P0-C2: On fresh ALSA start/resume, burst-prefill via iccoa_audio_calc_burst_frames()
-             * (caps low-lat call/ring burst at <=1920 frames while keeping >=960 frames cushion in ring!). */
+            /* v1.9.1 / v2.0.7: On fresh ALSA start/resume, burst-prefill via iccoa_audio_calc_burst_frames_mode()
+             * (wired music <=60ms; wireless music <=80ms leaving >=120ms cushion; call/ring <=40ms). */
             size_t want = 0u;
             if (burst_prefill_on_start) {
                 burst_prefill_on_start = false;
-                want = iccoa_audio_calc_burst_frames(avail, is_low_lat);
+                want = iccoa_audio_calc_burst_frames_mode(avail, is_low_lat, ctx->wireless_mode != 0);
             } else {
                 want = iccoa_audio_calc_pull_frames(avail, false);
             }
@@ -3291,15 +3328,34 @@ static void *playback_worker_main(void *arg) {
 
             ssize_t written = g_alsa.plugin_write(ctx->pcm, wptr, wbytes);
             if (written < (ssize_t)wbytes) {
+                int first_werr = errno;
                 snd_pcm_channel_status_t st;
                 memset(&st, 0, sizeof(st));
                 st.channel = SND_PCM_CHANNEL_PLAYBACK;
-                if (g_alsa.plugin_status(ctx->pcm, &st) == 0 &&
-                    (st.status == SND_PCM_STATUS_UNDERRUN || st.status == SND_PCM_STATUS_READY)) {
+                bool st_ok = (g_alsa.plugin_status(ctx->pcm, &st) == 0);
+                bool is_urun = st_ok && (st.status == SND_PCM_STATUS_UNDERRUN);
+                if (iccoa_audio_should_reprebuf_on_underrun(is_urun, first_werr)) {
                     au_mutex_lock(&ctx->mx);
                     ctx->underruns++;
                     au_mutex_unlock(&ctx->mx);
                     (void)g_alsa.plugin_prepare(ctx->pcm, SND_PCM_CHANNEL_PLAYBACK);
+                    /* v2.0.7 P0 FIX: Force full prebuffer + burst re-arm after ANY ALSA underrun/EPIPE!
+                     * Keeps ALSA cleanly in PREPARED while rebuilding 200ms(wireless)/80ms(wired) cushion,
+                     * breaking the <60ms IDLE_PREPARE_MS blind spot that trapped playback at ~20ms! */
+                    need_prebuf = true;
+                    burst_prefill_on_start = true;
+                    idle_prepare_needed = false;
+                    write_err_streak = 0;
+                    continue;
+                }
+                if (st_ok && st.status == SND_PCM_STATUS_READY) {
+                    au_mutex_lock(&ctx->mx);
+                    ctx->underruns++;
+                    au_mutex_unlock(&ctx->mx);
+                    (void)g_alsa.plugin_prepare(ctx->pcm, SND_PCM_CHANNEL_PLAYBACK);
+                    need_prebuf = true;
+                    burst_prefill_on_start = true;
+                    idle_prepare_needed = false;
                     written = g_alsa.plugin_write(ctx->pcm, wptr, wbytes);
                 }
             }
@@ -3498,6 +3554,7 @@ iccoa_audio_t *iccoa_audio_create(const iccoa_audio_config_t *cfg) {
     iccoa_audio_t *ctx = (iccoa_audio_t *)calloc(1, sizeof(*ctx));
     if (!ctx) return NULL;
 
+    au_mutex_init(&ctx->dec_mx);
     au_mutex_init(&ctx->mx);
     ctx->volume_0_100 = 100;
     ctx->mute = 0;
@@ -3602,7 +3659,119 @@ void iccoa_audio_destroy(iccoa_audio_t *ctx) {
     aac_dec_close(&ctx->wfd_aac);
     aac_dec_close(&ctx->media_aac);
     au_mutex_destroy(&ctx->mx);
+    au_mutex_destroy(&ctx->dec_mx);
     free(ctx);
+}
+
+/* Helper: resample arbitrary rate/ch PCM into 48kHz stereo in chunks under dec_mx (OUTSIDE ctx->mx!)
+ * and push each chunk under ctx->mx with <20us memcpy hold.
+ * Caller MUST NOT hold dec_mx or mx! */
+static size_t au_resample_push_bus_unlocked(iccoa_audio_t *ctx,
+                                            iccoa_audio_stream_type_t stream_type,
+                                            int src_rate, int src_ch,
+                                            const int16_t *in_pcm, size_t in_frames,
+                                            bool record_aac_meta,
+                                            int dec_sr, int dec_ch,
+                                            int frame_peak, uint64_t now_m,
+                                            bool is_aac_music) {
+    if (!ctx || !in_pcm || in_frames == 0u) return 0u;
+    int eff_sr = (src_rate >= 8000 && src_rate <= 96000) ? src_rate : (int)ICCOA_AUDIO_OUT_RATE;
+    int eff_ch = (src_ch == 1 || src_ch == 2) ? src_ch : 2;
+    bool overlay = (is_overlay_stream(stream_type) != 0);
+    iccoa_resamp_state_t *rs = au_select_resamp_state(ctx, stream_type);
+
+    /* Fast path: exact 48kHz stereo -> zero-copy direct ring push under short ctx->mx */
+    if (eff_sr == (int)ICCOA_AUDIO_OUT_RATE && eff_ch == 2) {
+        au_mutex_lock(&ctx->dec_mx);
+        rs->last_rate = eff_sr;
+        rs->prev_l    = in_pcm[(in_frames - 1u) * 2u];
+        rs->prev_r    = in_pcm[(in_frames - 1u) * 2u + 1u];
+        rs->has_prev  = 1;
+        rs->phase_num = 0u;
+        au_mutex_unlock(&ctx->dec_mx);
+
+        au_mutex_lock(&ctx->mx);
+        if (record_aac_meta) {
+            ctx->aac_frames_decoded++;
+            if (!overlay) {
+                ctx->aac_sample_rate_cached = dec_sr;
+                ctx->aac_channels_cached    = dec_ch;
+            }
+        }
+        if (overlay) {
+            iccoa_pcm_bus_t *dst_bus = au_select_overlay_bus(ctx, stream_type);
+            bus_push_48k_stereo(dst_bus, in_pcm, in_frames,
+                                ICCOA_AUDIO_TARGET_WM_FRAMES, ICCOA_AUDIO_HARD_MAX_FRAMES,
+                                &ctx->ring_drops);
+            ctx->overlay_frames_in += (uint64_t)in_frames;
+        } else {
+            bus_push_48k_stereo(&ctx->music_bus, in_pcm, in_frames,
+                                au_music_target_wm_locked(ctx), au_music_hard_max_locked(ctx),
+                                &ctx->ring_drops);
+            ctx->music_frames_in += (uint64_t)in_frames;
+            au_record_music_activity_locked(ctx, frame_peak, now_m, is_aac_music);
+        }
+#ifdef ICCOA_AUDIO_QNX_ALSA
+        pthread_cond_signal(&ctx->cv);
+#endif
+        au_mutex_unlock(&ctx->mx);
+        return in_frames;
+    }
+
+    /* Resample chunks of <=512 input frames (<=3073 output frames @ 8k->48k) under dec_mx,
+     * then push 48kHz stereo chunk under short ctx->mx (<20us memcpy). */
+    int16_t rs_buf[3200 * 2];
+    size_t done = 0u;
+    size_t total_pushed = 0u;
+    bool meta_recorded = false;
+    while (done < in_frames) {
+        size_t chunk = in_frames - done;
+        if (chunk > 512u) chunk = 512u;
+        const int16_t *chunk_ptr = (eff_ch == 1) ? (in_pcm + done) : (in_pcm + done * 2u);
+
+        au_mutex_lock(&ctx->dec_mx);
+        size_t out_n = resamp_to_48k_stereo(rs, eff_sr, eff_ch, chunk_ptr, chunk, rs_buf, 3200u);
+        au_mutex_unlock(&ctx->dec_mx);
+
+        done += chunk;
+        bool is_last = (done >= in_frames);
+        if (out_n > 0u || (is_last && record_aac_meta && !meta_recorded)) {
+            au_mutex_lock(&ctx->mx);
+            if (record_aac_meta && !meta_recorded) {
+                ctx->aac_frames_decoded++;
+                if (!overlay) {
+                    ctx->aac_sample_rate_cached = dec_sr;
+                    ctx->aac_channels_cached    = dec_ch;
+                }
+                meta_recorded = true;
+            }
+            if (out_n > 0u) {
+                if (overlay) {
+                    iccoa_pcm_bus_t *dst_bus = au_select_overlay_bus(ctx, stream_type);
+                    bus_push_48k_stereo(dst_bus, rs_buf, out_n,
+                                        ICCOA_AUDIO_TARGET_WM_FRAMES, ICCOA_AUDIO_HARD_MAX_FRAMES,
+                                        &ctx->ring_drops);
+                    ctx->overlay_frames_in += (uint64_t)out_n;
+                } else {
+                    bus_push_48k_stereo(&ctx->music_bus, rs_buf, out_n,
+                                        au_music_target_wm_locked(ctx), au_music_hard_max_locked(ctx),
+                                        &ctx->ring_drops);
+                    ctx->music_frames_in += (uint64_t)out_n;
+                }
+                total_pushed += out_n;
+            }
+            if (is_last && !overlay) {
+                au_record_music_activity_locked(ctx, frame_peak, now_m, is_aac_music);
+            }
+#ifdef ICCOA_AUDIO_QNX_ALSA
+            if (is_last) {
+                pthread_cond_signal(&ctx->cv);
+            }
+#endif
+            au_mutex_unlock(&ctx->mx);
+        }
+    }
+    return total_pushed;
 }
 
 int iccoa_audio_feed_wfd_adts(iccoa_audio_t *ctx, const uint8_t *adts_frame, size_t len) {
@@ -3612,6 +3781,7 @@ int iccoa_audio_feed_wfd_adts(iccoa_audio_t *ctx, const uint8_t *adts_frame, siz
     int sr = 0, ch = 0;
     uint64_t now_m = au_ctx_now_ms(ctx);
 
+    /* Fast gate check under ctx->mx (<1us) before running FAAD2 decode */
     au_mutex_lock(&ctx->mx);
     if (!ctx->focus_want) {
         ctx->gated_drops++;
@@ -3623,24 +3793,30 @@ int iccoa_audio_feed_wfd_adts(iccoa_audio_t *ctx, const uint8_t *adts_frame, siz
         au_mutex_unlock(&ctx->mx);
         return 0;
     }
+    au_mutex_unlock(&ctx->mx);
+
+    /* v2.0.7 P0 FIX: Run FAAD2 decoding & peak scan 100% OUTSIDE ctx->mx (under dec_mx),
+     * eliminating lock contention against the prio-12 ALSA playback worker thread! */
+    au_mutex_lock(&ctx->dec_mx);
     int frames = aac_decode_single_adts(&ctx->wfd_aac, adts_frame, len,
                                         pcm_buf, 8192u, &sr, &ch);
+    int dec_sr = ctx->wfd_aac.sample_rate;
+    int dec_ch = ctx->wfd_aac.channels;
+    au_mutex_unlock(&ctx->dec_mx);
+
     if (frames < 0) {
+        au_mutex_lock(&ctx->mx);
         ctx->aac_decode_errors++;
         au_mutex_unlock(&ctx->mx);
         return -1;
     }
     if (frames > 0) {
         int frame_peak = au_compute_pcm_peak(pcm_buf, (size_t)frames * (size_t)(ch > 0 ? ch : 2));
-        ctx->aac_frames_decoded++;
-        size_t pushed = bus_push_resampled(&ctx->music_bus, sr, ch, pcm_buf, (size_t)frames, &ctx->ring_drops);
-        ctx->music_frames_in += (uint64_t)pushed;
-        au_record_music_activity_locked(ctx, frame_peak, now_m, true);
-#ifdef ICCOA_AUDIO_QNX_ALSA
-        pthread_cond_signal(&ctx->cv);
-#endif
+        (void)au_resample_push_bus_unlocked(ctx, ICCOA_AUDIO_STREAM_CAST_MUSIC,
+                                            sr, ch, pcm_buf, (size_t)frames,
+                                            true, dec_sr, dec_ch,
+                                            frame_peak, now_m, true);
     }
-    au_mutex_unlock(&ctx->mx);
     return frames;
 }
 
@@ -3731,21 +3907,12 @@ int iccoa_audio_push_media_pcm(iccoa_audio_t *ctx, iccoa_audio_stream_type_t str
         au_mutex_unlock(&ctx->mx);
         return 0;
     }
-
-    size_t pushed = 0;
-    if (is_overlay_stream(stream_type)) {
-        iccoa_pcm_bus_t *dst_bus = au_select_overlay_bus(ctx, stream_type);
-        pushed = bus_push_resampled(dst_bus, sample_rate, channels, pcm, num_frames, &ctx->ring_drops);
-        ctx->overlay_frames_in += (uint64_t)pushed;
-    } else {
-        pushed = bus_push_resampled(&ctx->music_bus, sample_rate, channels, pcm, num_frames, &ctx->ring_drops);
-        ctx->music_frames_in += (uint64_t)pushed;
-        au_record_music_activity_locked(ctx, frame_peak_in, now_m, false);
-    }
-#ifdef ICCOA_AUDIO_QNX_ALSA
-    pthread_cond_signal(&ctx->cv);
-#endif
     au_mutex_unlock(&ctx->mx);
+
+    size_t pushed = au_resample_push_bus_unlocked(ctx, stream_type,
+                                                  sample_rate, channels, pcm, num_frames,
+                                                  false, 0, 0,
+                                                  frame_peak_in, now_m, false);
     return (int)pushed;
 }
 
@@ -3784,19 +3951,29 @@ int iccoa_audio_push_media_adts(iccoa_audio_t *ctx, iccoa_audio_stream_type_t st
         au_mutex_unlock(&ctx->mx);
         return 0;
     }
+    au_mutex_unlock(&ctx->mx);
 
+    /* v2.0.7 P0 FIX: Run FAAD2 decoding & peak scan 100% OUTSIDE ctx->mx (under dec_mx) */
     iccoa_aac_dec_t *dec = is_overlay_stream(stream_type) ? &ctx->media_aac : &ctx->wfd_aac;
+    au_mutex_lock(&ctx->dec_mx);
     int frames = aac_decode_single_adts(dec, adts_frame, len, pcm_buf, 8192u, &sr, &ch);
+    int dec_sr = dec->sample_rate;
+    int dec_ch = dec->channels;
+    au_mutex_unlock(&ctx->dec_mx);
+
     if (frames < 0) {
+        au_mutex_lock(&ctx->mx);
         ctx->aac_decode_errors++;
         au_mutex_unlock(&ctx->mx);
         return -1;
     }
     if (frames > 0) {
-        ctx->aac_frames_decoded++;
+        int dec_ch_eff = (ch > 0) ? ch : 2;
+        int frame_peak = au_compute_pcm_peak(pcm_buf, (size_t)frames * (size_t)dec_ch_eff);
+
+        bool drop_ring_tail = false;
+        au_mutex_lock(&ctx->mx);
         bool use_tel6 = au_is_tel6_enabled_locked(ctx);
-        int dec_ch = (ch > 0) ? ch : 2;
-        int frame_peak = au_compute_pcm_peak(pcm_buf, (size_t)frames * (size_t)dec_ch);
         if (is_duplex) {
             ctx->has_call_pcm = 1;
             ctx->last_call_pcm_ms = now_m;
@@ -3804,9 +3981,10 @@ int iccoa_audio_push_media_adts(iccoa_audio_t *ctx, iccoa_audio_stream_type_t st
         if (is_voice) {
             ctx->has_call_voice_pcm = 1;
             ctx->last_call_voice_pcm_ms = now_m;
-            au_record_call_voice_nz_locked(ctx, frame_peak, sr, dec_ch, now_m);
+            au_record_call_voice_nz_locked(ctx, frame_peak, sr, dec_ch_eff, now_m);
             if (ctx->veh_hfp_active || ctx->tel_focus_held || ctx->tel_probe_req ||
                 (use_tel6 && !ctx->focus_want)) {
+                ctx->aac_frames_decoded++;
                 if (!ctx->tel_focus_held) {
                     ctx->call_voice_rx_frames++;
                 }
@@ -3837,23 +4015,20 @@ int iccoa_audio_push_media_adts(iccoa_audio_t *ctx, iccoa_audio_stream_type_t st
             au_eval_call_route_locked(ctx, now_m);
         }
 
-        if (is_overlay_stream(stream_type)) {
-            if (!(stream_type == ICCOA_AUDIO_STREAM_RING && ctx->call_voice_started &&
-                  (ctx->call_stream_active_mask & (1 << (int)ICCOA_AUDIO_STREAM_RING)) == 0)) {
-                iccoa_pcm_bus_t *dst_bus = au_select_overlay_bus(ctx, stream_type);
-                size_t pushed = bus_push_resampled(dst_bus, sr, ch, pcm_buf, (size_t)frames, &ctx->ring_drops);
-                ctx->overlay_frames_in += (uint64_t)pushed;
-            }
-        } else {
-            size_t pushed = bus_push_resampled(&ctx->music_bus, sr, ch, pcm_buf, (size_t)frames, &ctx->ring_drops);
-            ctx->music_frames_in += (uint64_t)pushed;
-            au_record_music_activity_locked(ctx, frame_peak, now_m, true);
+        if (stream_type == ICCOA_AUDIO_STREAM_RING && ctx->call_voice_started &&
+            (ctx->call_stream_active_mask & (1 << (int)ICCOA_AUDIO_STREAM_RING)) == 0) {
+            ctx->aac_frames_decoded++;
+            drop_ring_tail = true;
         }
-#ifdef ICCOA_AUDIO_QNX_ALSA
-        pthread_cond_signal(&ctx->cv);
-#endif
+        au_mutex_unlock(&ctx->mx);
+
+        if (!drop_ring_tail) {
+            (void)au_resample_push_bus_unlocked(ctx, stream_type,
+                                                sr, ch, pcm_buf, (size_t)frames,
+                                                true, dec_sr, dec_ch,
+                                                frame_peak, now_m, true);
+        }
     }
-    au_mutex_unlock(&ctx->mx);
     return frames;
 }
 
@@ -3908,12 +4083,27 @@ size_t iccoa_audio_calc_pull_frames(size_t avail, bool timed_out) {
     return timed_out ? avail : 0u;
 }
 
-size_t iccoa_audio_calc_prebuf_frames(bool is_call_or_overlay) {
-    return is_call_or_overlay ? (size_t)ICCOA_AUDIO_PREBUF_CALL_FRAMES
-                              : (size_t)ICCOA_AUDIO_PREBUF_MUSIC_FRAMES;
+size_t iccoa_audio_calc_prebuf_frames_mode(bool is_call_or_overlay, bool wireless) {
+    if (is_call_or_overlay) {
+        return (size_t)ICCOA_AUDIO_PREBUF_CALL_FRAMES;
+    }
+    return wireless ? (size_t)ICCOA_AUDIO_WL_PREBUF_MUSIC_FRAMES
+                    : (size_t)ICCOA_AUDIO_PREBUF_MUSIC_FRAMES;
 }
 
-size_t iccoa_audio_calc_burst_frames(size_t avail, bool is_low_lat) {
+uint32_t iccoa_audio_calc_prebuf_wait_ms(bool is_call_or_overlay, bool wireless) {
+    if (is_call_or_overlay) {
+        return ICCOA_AUDIO_PREBUF_CALL_WAIT_MS;
+    }
+    return wireless ? ICCOA_AUDIO_WL_PREBUF_MUSIC_WAIT_MS
+                    : ICCOA_AUDIO_PREBUF_MUSIC_WAIT_MS;
+}
+
+size_t iccoa_audio_calc_prebuf_frames(bool is_call_or_overlay) {
+    return iccoa_audio_calc_prebuf_frames_mode(is_call_or_overlay, false);
+}
+
+size_t iccoa_audio_calc_burst_frames_mode(size_t avail, bool is_low_lat, bool wireless) {
     if (is_low_lat) {
         /* Cap initial low-lat burst at 1920 frames (40ms) and ALWAYS leave >=960 frames (20ms)
          * jitter cushion in the ring so 40ms S26U call/ring packets never drain to zero! */
@@ -3921,9 +4111,52 @@ size_t iccoa_audio_calc_burst_frames(size_t avail, bool is_low_lat) {
         if (avail >= 1920u) return 960u;
         return iccoa_audio_calc_pull_frames(avail, false);
     }
+    if (wireless) {
+        /* v2.0.7 wireless music: cap initial burst at <=3840 frames (80ms) so after 200ms (9600)
+         * prebuf, >=120ms (5760 frames) ALWAYS stays in user-space ring as 2.4GHz jitter cushion! */
+        if (avail >= ICCOA_AUDIO_WL_PREBUF_MUSIC_FRAMES) return ICCOA_AUDIO_WL_BURST_MAX_FRAMES;
+        if (avail >= 5760u) return 2880u;
+        if (avail >= 3840u) return 1920u;
+        if (avail >= 1920u) return 960u;
+        return iccoa_audio_calc_pull_frames(avail, false);
+    }
     if (avail >= 2880u) return 2880u;
     if (avail >= 1920u) return 1920u;
     return iccoa_audio_calc_pull_frames(avail, false);
+}
+
+size_t iccoa_audio_calc_burst_frames(size_t avail, bool is_low_lat) {
+    return iccoa_audio_calc_burst_frames_mode(avail, is_low_lat, false);
+}
+
+void iccoa_audio_set_wireless_mode(iccoa_audio_t *ctx, bool wireless) {
+    if (!ctx) return;
+    int want = wireless ? 1 : 0;
+    au_mutex_lock(&ctx->mx);
+    int prev = ctx->wireless_mode;
+    ctx->wireless_mode = want;
+    au_mutex_unlock(&ctx->mx);
+    if (prev != want) {
+        au_log("Audio jitter profile -> %s (prebuf=%ums target=%ums high_wm=%ums hard_max=%ums)",
+               want ? "WIRELESS" : "WIRED",
+               want ? 200u : 80u,
+               want ? 200u : 80u,
+               want ? 320u : 160u,
+               want ? 520u : 300u);
+    }
+}
+
+bool iccoa_audio_is_wireless_mode(const iccoa_audio_t *ctx) {
+    if (!ctx) return false;
+    iccoa_audio_t *mut = (iccoa_audio_t *)ctx;
+    au_mutex_lock(&mut->mx);
+    bool wl = (ctx->wireless_mode != 0);
+    au_mutex_unlock(&mut->mx);
+    return wl;
+}
+
+bool iccoa_audio_should_reprebuf_on_underrun(bool alsa_is_underrun, int write_errno) {
+    return alsa_is_underrun || (write_errno == EPIPE);
 }
 
 size_t iccoa_audio_tel_pull(iccoa_audio_t *ctx, int16_t *out_mono, size_t max_samples) {
@@ -3941,11 +4174,11 @@ static size_t mixer_pull_locked(iccoa_audio_t *ctx, int16_t *out_stereo, size_t 
         return num_frames;
     }
 
-    /* Independent anti-drift smooth 1-frame micro-trim per bus when watermark exceeds 160ms */
-    (void)bus_check_drift_trim(&ctx->music_bus, &ctx->drift_trims);
-    (void)bus_check_drift_trim(&ctx->voice_bus, &ctx->drift_trims);
-    (void)bus_check_drift_trim(&ctx->ring_bus, &ctx->drift_trims);
-    (void)bus_check_drift_trim(&ctx->prompt_bus, &ctx->drift_trims);
+    /* Independent anti-drift smooth 1-frame micro-trim per bus (160ms wired / 320ms wireless music) */
+    (void)bus_check_drift_trim(&ctx->music_bus, au_music_high_wm_locked(ctx), &ctx->drift_trims);
+    (void)bus_check_drift_trim(&ctx->voice_bus, ICCOA_AUDIO_HIGH_WM_FRAMES, &ctx->drift_trims);
+    (void)bus_check_drift_trim(&ctx->ring_bus, ICCOA_AUDIO_HIGH_WM_FRAMES, &ctx->drift_trims);
+    (void)bus_check_drift_trim(&ctx->prompt_bus, ICCOA_AUDIO_HIGH_WM_FRAMES, &ctx->drift_trims);
 
     int vol = ctx->volume_0_100;
     if (vol < 0) vol = 0;
@@ -4058,13 +4291,21 @@ size_t iccoa_audio_mixer_pull(iccoa_audio_t *ctx, int16_t *out_stereo, size_t nu
 
 void iccoa_audio_flush(iccoa_audio_t *ctx) {
     if (!ctx) return;
+    /* Strict lock order: dec_mx -> mx (zero lock inversion!) */
+    au_mutex_lock(&ctx->dec_mx);
+    aac_dec_close(&ctx->wfd_aac);
+    aac_dec_close(&ctx->media_aac);
+    resamp_reset(&ctx->music_rs);
+    resamp_reset(&ctx->voice_rs);
+    resamp_reset(&ctx->ring_rs);
+    resamp_reset(&ctx->prompt_rs);
+
     au_mutex_lock(&ctx->mx);
     bus_reset(&ctx->music_bus);
     au_reset_all_overlays_locked(ctx);
     tel_bus_reset(&ctx->tel_bus);
-    /* P0-6 FIX: reset FAAD2 decoder handles cleanly so reconnect / sample-rate switch never stalls */
-    aac_dec_close(&ctx->wfd_aac);
-    aac_dec_close(&ctx->media_aac);
+    ctx->aac_sample_rate_cached = 0;
+    ctx->aac_channels_cached    = 0;
     ctx->overlay_hold_frames = 0;
     ctx->overlay_hint_mask = 0;
     ctx->call_stream_active_mask = 0;
@@ -4081,6 +4322,7 @@ void iccoa_audio_flush(iccoa_audio_t *ctx) {
     pthread_cond_signal(&ctx->cv);
 #endif
     au_mutex_unlock(&ctx->mx);
+    au_mutex_unlock(&ctx->dec_mx);
 }
 
 void iccoa_audio_reset_primary_route(iccoa_audio_t *ctx) {
@@ -4582,8 +4824,8 @@ void iccoa_audio_get_stats(iccoa_audio_t *ctx, iccoa_audio_stats_t *out) {
     out->ring_buffered_frames    = ctx->ring_bus.used;
     out->prompt_buffered_frames  = ctx->prompt_bus.used;
     out->tel_buffered_samples    = ctx->tel_bus.used;
-    out->aac_sample_rate         = ctx->wfd_aac.sample_rate;
-    out->aac_channels            = ctx->wfd_aac.channels;
+    out->aac_sample_rate         = ctx->aac_sample_rate_cached;
+    out->aac_channels            = ctx->aac_channels_cached;
     out->focus_want              = ctx->focus_want;
     out->focus_held              = ctx->focus_held;
     out->focus_port              = ctx->focus_port;
@@ -4604,6 +4846,7 @@ void iccoa_audio_get_stats(iccoa_audio_t *ctx, iccoa_audio_stats_t *out) {
     out->session_hfp_armed       = ctx->session_hfp_armed;
     out->mic_active              = ctx->mic_active;
     out->overlay_ducking_active  = ctx->overlay_ducking_active;
+    out->wireless_mode           = ctx->wireless_mode;
 #ifdef ICCOA_AUDIO_QNX_ALSA
     out->alsa_ready              = (ctx->pcm != NULL && ctx->pcm_rate > 0) ? 1 : 0;
     out->tel_alsa_ready          = (ctx->tel_pcm != NULL && ctx->tel_pcm_rate > 0) ? 1 : 0;

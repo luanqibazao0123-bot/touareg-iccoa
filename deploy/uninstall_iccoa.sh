@@ -1,36 +1,49 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink One-Click Safe Uninstaller v1.9.2
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink One-Click Safe Uninstaller v1.9.3
 # Cleanly stops ModKit root supervisor & touareg_iccoacd, removes ModKit Persist hook,
-# restores smartphone_integrator.json & bundles.properties, and removes VWICCOABridge.jar & binary.
+# surgically removes ONLY ICCOA rules from smartphone_integrator.json (preserving HiCar 0x12d1/0x339b)
+# and ONLY VWICCOABridge from bundles.properties (preserving VWHicarBridge slot 112),
+# and removes VWICCOABridge.jar & binary.
 # Options:
 #   --purge-keys            Also delete pairing keys in /mnt/persist_new/vw_iccoa (kept by default)
+#   --restore-orig-si       Restore full smartphone_integrator.json.orig instead of surgical rule removal
 #   --restore-orig-bundles  Restore full bundles.properties.orig instead of surgical slot removal
 #   --no-reboot             Skip automatic gem-reset reboot
 
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:$PATH
 
-SI_JSON="/mnt/system/etc/eso/production/smartphone_integrator.json"
-BP_FILE="/mnt/app/eso/hmi/lsd/config/bundles.properties"
-JARS_DIR="/mnt/app/eso/hmi/lsd/jars"
-APP_DIR="/mnt/app/eso/bin/apps/touareg_iccoa"
-PERSIST_DIR="/mnt/persist_new/vw_iccoa"
-BACKUP_DIR="/mnt/persist_new/backup"
-MODKIT_APP_DIR="/mnt/ota/modkit/Mods/VW_ICCOA_CarLink"
+APP_ROOT="${ICCOA_APP_ROOT:-/mnt/app}"
+SYS_ROOT="${ICCOA_SYS_ROOT:-/mnt/system}"
+PERSIST_ROOT="${ICCOA_PERSIST_ROOT:-/mnt/persist_new}"
+OTA_ROOT="${ICCOA_OTA_ROOT:-/mnt/ota}"
+TMP_ROOT="${ICCOA_TMP_ROOT:-/tmp}"
+SKIP_MOUNT="${ICCOA_SKIP_MOUNT:-0}"
+SKIP_STOP="${ICCOA_SKIP_STOP:-0}"
+
+SI_JSON="$SYS_ROOT/etc/eso/production/smartphone_integrator.json"
+BP_FILE="$APP_ROOT/eso/hmi/lsd/config/bundles.properties"
+JARS_DIR="$APP_ROOT/eso/hmi/lsd/jars"
+APP_DIR="$APP_ROOT/eso/bin/apps/touareg_iccoa"
+PERSIST_DIR="$PERSIST_ROOT/vw_iccoa"
+BACKUP_DIR="$PERSIST_ROOT/backup"
+MODKIT_APP_DIR="$OTA_ROOT/modkit/Mods/VW_ICCOA_CarLink"
 
 SI_ORIG="$BACKUP_DIR/smartphone_integrator.json.orig"
 BP_ORIG="$BACKUP_DIR/bundles.properties.orig"
 BNAME="VWICCOABridge"
 
-TMP_SI_UN="/tmp/iccoa_si_un_new"
-TMP_BP_UN="/tmp/iccoa_bp_un_new"
+TMP_SI_UN="$TMP_ROOT/iccoa_si_un_new"
+TMP_BP_UN="$TMP_ROOT/iccoa_bp_un_new"
 
 PURGE_KEYS=0
+RESTORE_ORIG_SI=0
 RESTORE_ORIG_BP=0
 NO_REBOOT=0
 
 for arg in "$@"; do
     case "$arg" in
         --purge-keys)           PURGE_KEYS=1 ;;
+        --restore-orig-si)      RESTORE_ORIG_SI=1 ;;
         --restore-orig-bundles) RESTORE_ORIG_BP=1 ;;
         --no-reboot)            NO_REBOOT=1 ;;
     esac
@@ -42,24 +55,25 @@ read_pid_file() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 (P2878) ICCOA CarLink Uninstaller v1.9.2"
+echo " Touareg CR7 (P2878) ICCOA CarLink Uninstaller v1.9.3"
 echo "================================================================"
 
 # ----------------------------------------------------------------
 # Step 1: Gracefully stop root supervisor FIRST, then touareg_iccoacd
 # ----------------------------------------------------------------
-touch /tmp/iccoa_stop /tmp/iccoa_touch_off /tmp/iccoa_native59_disable 2>/dev/null
+if [ "$SKIP_STOP" != "1" ]; then
+touch "$TMP_ROOT/iccoa_stop" "$TMP_ROOT/iccoa_touch_off" "$TMP_ROOT/iccoa_native59_disable" 2>/dev/null
 
-if [ -f /tmp/iccoa_root_sup.pid ]; then
-    SPID=$(read_pid_file /tmp/iccoa_root_sup.pid)
+if [ -f "$TMP_ROOT/iccoa_root_sup.pid" ]; then
+    SPID=$(read_pid_file "$TMP_ROOT/iccoa_root_sup.pid")
     if [ -n "$SPID" ] && [ "$SPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$SPID" ]; then
         echo "[STOP] Sending SIGTERM to iccoa_root_sup (pid=$SPID)"
         kill -TERM "$SPID" 2>/dev/null
     fi
 fi
 
-if [ -f /tmp/iccoa_daemon.pid ]; then
-    DPID=$(read_pid_file /tmp/iccoa_daemon.pid)
+if [ -f "$TMP_ROOT/iccoa_daemon.pid" ]; then
+    DPID=$(read_pid_file "$TMP_ROOT/iccoa_daemon.pid")
     if [ -n "$DPID" ] && [ "$DPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$DPID" ]; then
         echo "[STOP] Sending SIGTERM to touareg_iccoacd (pid=$DPID)"
         kill -TERM "$DPID" 2>/dev/null
@@ -71,16 +85,16 @@ fi
 
 sleep 2
 
-if [ -f /tmp/iccoa_root_sup.pid ]; then
-    SPID=$(read_pid_file /tmp/iccoa_root_sup.pid)
+if [ -f "$TMP_ROOT/iccoa_root_sup.pid" ]; then
+    SPID=$(read_pid_file "$TMP_ROOT/iccoa_root_sup.pid")
     if [ -n "$SPID" ] && [ "$SPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$SPID" ]; then
         echo "[STOP] Force killing remaining iccoa_root_sup (pid=$SPID)"
         kill -KILL "$SPID" 2>/dev/null
     fi
 fi
 
-if [ -f /tmp/iccoa_daemon.pid ]; then
-    DPID=$(read_pid_file /tmp/iccoa_daemon.pid)
+if [ -f "$TMP_ROOT/iccoa_daemon.pid" ]; then
+    DPID=$(read_pid_file "$TMP_ROOT/iccoa_daemon.pid")
     if [ -n "$DPID" ] && [ "$DPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$DPID" ]; then
         echo "[STOP] Force killing remaining touareg_iccoacd (pid=$DPID)"
         kill -KILL "$DPID" 2>/dev/null
@@ -89,37 +103,58 @@ fi
 if command -v slay >/dev/null 2>&1; then
     slay -f touareg_iccoacd 2>/dev/null
 fi
+fi
 
 # ----------------------------------------------------------------
 # Step 2: Remove ModKit Root Persist autostart hook (/mnt/ota/modkit/Mods/VW_ICCOA_CarLink)
 # ----------------------------------------------------------------
 if [ -d "$MODKIT_APP_DIR" ]; then
     rm -rf "$MODKIT_APP_DIR"
-    sync
+    [ "$SKIP_MOUNT" != "1" ] && sync
     echo "[REMOVED] $MODKIT_APP_DIR (ModKit root Persist hook cleanly removed)"
 else
     echo "[INFO] $MODKIT_APP_DIR not present"
 fi
 
 # ----------------------------------------------------------------
-# Step 3: Restore /mnt/system/etc/eso/production/smartphone_integrator.json
+# Step 3: Clean ICCOA rules from smartphone_integrator.json
+#         (default: surgical removal of ONLY ICCOA's 15 rules, preserving HiCar 0x12d1/0x339b
+#          and VW '##' comments; pass --restore-orig-si to restore full .orig backup)
 # ----------------------------------------------------------------
-if [ -f "$SI_ORIG" ] && [ -s "$SI_ORIG" ]; then
-    echo "[RESTORE] Restoring $SI_JSON from $SI_ORIG"
-    mount -uw /mnt/system || { echo "ABORT: mount -uw /mnt/system failed"; exit 1; }
+if [ "$RESTORE_ORIG_SI" = "1" ] && [ -f "$SI_ORIG" ] && [ -s "$SI_ORIG" ]; then
+    echo "[RESTORE] Restoring full $SI_JSON from $SI_ORIG (--restore-orig-si)"
+    if [ "$SKIP_MOUNT" != "1" ]; then
+        mount -uw "$SYS_ROOT" || { echo "ABORT: mount -uw $SYS_ROOT failed"; exit 1; }
+    fi
     cp "$SI_ORIG" "$SI_JSON.new" && chmod 644 "$SI_JSON.new" && mv -f "$SI_JSON.new" "$SI_JSON"
-    sync
-    mount -ur /mnt/system 2>/dev/null
-    echo "[RESTORED] $SI_JSON (/mnt/system remounted RO)"
+    if [ "$SKIP_MOUNT" != "1" ]; then
+        sync
+        mount -ur "$SYS_ROOT" 2>/dev/null
+    fi
+    echo "[RESTORED] $SI_JSON ($SYS_ROOT remounted RO)"
 elif [ -f "$SI_JSON" ]; then
-    echo "[WARN] $SI_ORIG not found; stripping ICCOA entries from $SI_JSON via POSIX awk"
+    echo "[CLEAN] Surgically stripping ONLY ICCOA 15 rules from $SI_JSON (preserving HiCar 0x12d1/0x339b & ## comments)"
+    ORIG_SI_CMTS=$(awk '/^[ \t]*##/ {c++} END {print c+0}' "$SI_JSON")
+    ORIG_HICAR_RULES=$(awk '
+    BEGIN { in_ign = 0; c = 0 }
+    /"ignoredDeviceList"[ \t]*:[ \t]*\[/ { in_ign = 1; next }
+    in_ign == 1 && /^[ \t]*\][ \t]*,?[ \t]*$/ { in_ign = 0; next }
+    in_ign == 1 {
+        low = tolower($0)
+        if (index(low, "\"0x12d1:") > 0 || index(low, "\"0x339b:") > 0) c++
+    }
+    END { print c+0 }
+    ' "$SI_JSON")
     rm -f "$TMP_SI_UN"
     awk '
-    BEGIN { in_ign = 0; buf_n = 0 }
+    BEGIN { in_ign = 0; found_ign = 0; buf_n = 0 }
     /"ignoredDeviceList"[ \t]*:[ \t]*\[/ {
         line = $0; sub(/\r$/, "", line)
         print line
-        in_ign = 1; buf_n = 0
+        if (line !~ /\[[ \t]*\]/) {
+            in_ign = 1; buf_n = 0
+        }
+        found_ign = 1
         next
     }
     in_ign == 1 {
@@ -151,13 +186,39 @@ elif [ -f "$SI_JSON" ]; then
         next
     }
     { line = $0; sub(/\r$/, "", line); print line }
+    END { if (!found_ign || in_ign != 0) exit 2 }
     ' "$SI_JSON" > "$TMP_SI_UN"
-    if [ -s "$TMP_SI_UN" ]; then
-        mount -uw /mnt/system || { rm -f "$TMP_SI_UN"; echo "ABORT: mount -uw /mnt/system failed"; exit 1; }
+    SI_AWK_RC=$?
+    if [ "$SI_AWK_RC" -eq 0 ] && [ -s "$TMP_SI_UN" ]; then
+        NEW_SI_CMTS=$(awk '/^[ \t]*##/ {c++} END {print c+0}' "$TMP_SI_UN")
+        NEW_HICAR_RULES=$(awk '
+        BEGIN { in_ign = 0; c = 0 }
+        /"ignoredDeviceList"[ \t]*:[ \t]*\[/ { in_ign = 1; next }
+        in_ign == 1 && /^[ \t]*\][ \t]*,?[ \t]*$/ { in_ign = 0; next }
+        in_ign == 1 {
+            low = tolower($0)
+            if (index(low, "\"0x12d1:") > 0 || index(low, "\"0x339b:") > 0) c++
+        }
+        END { print c+0 }
+        ' "$TMP_SI_UN")
+        if [ "$NEW_SI_CMTS" != "$ORIG_SI_CMTS" ] || [ "$NEW_HICAR_RULES" != "$ORIG_HICAR_RULES" ]; then
+            rm -f "$TMP_SI_UN"
+            echo "ABORT: smartphone_integrator.json surgical clean check FAILED (cmts=$NEW_SI_CMTS/$ORIG_SI_CMTS hicar=$NEW_HICAR_RULES/$ORIG_HICAR_RULES)"
+            exit 1
+        fi
+        if [ "$SKIP_MOUNT" != "1" ]; then
+            mount -uw "$SYS_ROOT" || { rm -f "$TMP_SI_UN"; echo "ABORT: mount -uw $SYS_ROOT failed"; exit 1; }
+        fi
         cp "$TMP_SI_UN" "$SI_JSON.new" && chmod 644 "$SI_JSON.new" && mv -f "$SI_JSON.new" "$SI_JSON"
-        sync
-        mount -ur /mnt/system 2>/dev/null
-        echo "[CLEANED] Removed ICCOA rules from $SI_JSON (/mnt/system remounted RO)"
+        if [ "$SKIP_MOUNT" != "1" ]; then
+            sync
+            mount -ur "$SYS_ROOT" 2>/dev/null
+        fi
+        echo "[CLEANED] Removed ICCOA rules from $SI_JSON (hicar_rules=$NEW_HICAR_RULES preserved, $SYS_ROOT remounted RO)"
+    else
+        rm -f "$TMP_SI_UN"
+        echo "ABORT: surgical awk transform failed for $SI_JSON (rc=$SI_AWK_RC)"
+        exit 1
     fi
     rm -f "$TMP_SI_UN"
 fi
@@ -165,7 +226,9 @@ fi
 # ----------------------------------------------------------------
 # Step 4: Remove VWICCOABridge from bundles.properties & /mnt/app
 # ----------------------------------------------------------------
-mount -uw /mnt/app || { echo "ABORT: mount -uw /mnt/app failed"; exit 1; }
+if [ "$SKIP_MOUNT" != "1" ]; then
+    mount -uw "$APP_ROOT" || { echo "ABORT: mount -uw $APP_ROOT failed"; exit 1; }
+fi
 
 if [ "$RESTORE_ORIG_BP" = "1" ] && [ -f "$BP_ORIG" ] && [ -s "$BP_ORIG" ]; then
     echo "[RESTORE] Restoring full $BP_FILE from $BP_ORIG"
@@ -232,24 +295,29 @@ fi
 
 rm -f "$JARS_DIR/VWICCOABridge.jar"
 rm -rf "$APP_DIR"
-sync
-mount -ur /mnt/app 2>/dev/null
-echo "[REMOVED] $JARS_DIR/VWICCOABridge.jar & $APP_DIR (/mnt/app remounted RO)"
+if [ "$SKIP_MOUNT" != "1" ]; then
+    sync
+    mount -ur "$APP_ROOT" 2>/dev/null
+fi
+echo "[REMOVED] $JARS_DIR/VWICCOABridge.jar & $APP_DIR ($APP_ROOT remounted RO)"
 
 # ----------------------------------------------------------------
 # Step 5: Clean all /tmp/iccoa_* flags, PIDs, logs & optionally purge keys
+#         (NEVER touches /tmp/hicar_* or touareg_hicar!)
 # ----------------------------------------------------------------
-rm -f /tmp/iccoa_native59_enable /tmp/iccoa_native59_disable /tmp/iccoa_probe_intercept \
-      /tmp/iccoa_probe_raw2 /tmp/iccoa_touch_off /tmp/iccoa_probe_rect \
-      /tmp/iccoa_dock_autohide /tmp/iccoa_probe_quiet /tmp/iccoa_require_hb \
-      /tmp/iccoa_video_active /tmp/iccoa_udp_port /tmp/iccoa_bigtile_interactive \
-      /tmp/iccoa_poweroff_on_clamp15 /tmp/iccoa_stop /tmp/iccoa_daemon.pid \
-      /tmp/iccoa_root_sup.pid /tmp/iccoa_root_sup.log /tmp/iccoa_persist_launch.log \
-      /tmp/iccoa_touch_probe.log /tmp/iccoa_touch_probe.log.1 /tmp/iccoa_touch_probe.state \
-      /tmp/iccoa_sup_launch.log /tmp/iccoa_debug.log \
-      /tmp/iccoa_force_audio_dev /tmp/iccoa_no_audio_watchdog /tmp/iccoa_no_ann_heal \
-      /tmp/iccoa_no_hfp_yield /tmp/iccoa_no_session_hfp_yield /tmp/iccoa_use_tel6 \
-      /tmp/iccoa_no_cluster /tmp/iccoa_idr_req /tmp/cluster_source.state /tmp/cluster_map.conf
+rm -f "$TMP_ROOT/iccoa_native59_enable" "$TMP_ROOT/iccoa_native59_disable" "$TMP_ROOT/iccoa_probe_intercept" \
+      "$TMP_ROOT/iccoa_probe_raw2" "$TMP_ROOT/iccoa_touch_off" "$TMP_ROOT/iccoa_probe_rect" \
+      "$TMP_ROOT/iccoa_dock_autohide" "$TMP_ROOT/iccoa_probe_quiet" "$TMP_ROOT/iccoa_require_hb" \
+      "$TMP_ROOT/iccoa_video_active" "$TMP_ROOT/iccoa_udp_port" "$TMP_ROOT/iccoa_bigtile_interactive" \
+      "$TMP_ROOT/iccoa_poweroff_on_clamp15" "$TMP_ROOT/iccoa_stop" "$TMP_ROOT/iccoa_daemon.pid" \
+      "$TMP_ROOT/iccoa_root_sup.pid" "$TMP_ROOT/iccoa_root_sup.log" "$TMP_ROOT/iccoa_persist_launch.log" \
+      "$TMP_ROOT/iccoa_touch_probe.log" "$TMP_ROOT/iccoa_touch_probe.log.1" "$TMP_ROOT/iccoa_touch_probe.state" \
+      "$TMP_ROOT/iccoa_sup_launch.log" "$TMP_ROOT/iccoa_debug.log" \
+      "$TMP_ROOT/iccoa_force_audio_dev" "$TMP_ROOT/iccoa_no_audio_watchdog" \
+      "$TMP_ROOT/iccoa_no_ann_heal" "$TMP_ROOT/iccoa_no_hfp_yield" \
+      "$TMP_ROOT/iccoa_no_session_hfp_yield" "$TMP_ROOT/iccoa_use_tel6" \
+      "$TMP_ROOT/iccoa_show_mirrorlink" \
+      "$TMP_ROOT/iccoa_no_cluster" "$TMP_ROOT/iccoa_idr_req" "$TMP_ROOT/cluster_source.state" "$TMP_ROOT/cluster_map.conf"
 
 if [ "$PURGE_KEYS" = "1" ]; then
     rm -rf "$PERSIST_DIR"
@@ -259,7 +327,7 @@ else
 fi
 
 echo "================================================================"
-echo " UNINSTALL_OK: Touareg ICCOA CarLink v1.9.2 cleanly removed!"
+echo " UNINSTALL_OK: Touareg ICCOA CarLink v1.9.3 cleanly removed!"
 echo "================================================================"
 
 if [ "$NO_REBOOT" = "0" ]; then

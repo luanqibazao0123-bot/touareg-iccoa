@@ -107,6 +107,17 @@ bool iccoa_usb_is_aoa_device(uint16_t vid, uint16_t pid) {
            pid == ICCOA_USB_PID_AOA_ALT2;
 }
 
+/* Realtek RTL8761B/BU USB Bluetooth dongle VID (owned exclusively by iccoa_ble_hci;
+ * NEVER touched by USB AOA host!) */
+#define ICCOA_USB_VID_REALTEK_BT     0x0BDAu
+
+bool iccoa_usb_is_strictly_ignored_vid(uint16_t vid) {
+    return vid == ICCOA_USB_VID_APPLE ||
+           vid == ICCOA_USB_VID_HUAWEI ||
+           vid == ICCOA_USB_VID_HONOR_HICAR ||
+           vid == ICCOA_USB_VID_REALTEK_BT;
+}
+
 bool iccoa_usb_is_supported_phone_vid(uint16_t vid) {
     static const uint16_t k_vids[] = {
         ICCOA_USB_VID_SAMSUNG,
@@ -118,7 +129,6 @@ bool iccoa_usb_is_supported_phone_vid(uint16_t vid) {
         ICCOA_USB_VID_VIVO,
         ICCOA_USB_VID_MEIZU,
         ICCOA_USB_VID_HTC,
-        ICCOA_USB_VID_HUAWEI,
         ICCOA_USB_VID_HONOR,
         ICCOA_USB_VID_HONOR_NEW,
         ICCOA_USB_VID_ZTE,
@@ -126,7 +136,7 @@ bool iccoa_usb_is_supported_phone_vid(uint16_t vid) {
         ICCOA_USB_VID_MOTOROLA,
         ICCOA_USB_VID_SONY
     };
-    if (vid == ICCOA_USB_VID_APPLE) {
+    if (iccoa_usb_is_strictly_ignored_vid(vid)) {
         return false;
     }
     for (size_t i = 0; i < ICCOA_ARRAY_LEN(k_vids); i++) {
@@ -140,8 +150,9 @@ bool iccoa_usb_is_supported_phone_vid(uint16_t vid) {
 bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
                                 uint8_t dev_class,
                                 const uint8_t *iface_classes, size_t num_ifaces) {
-    /* Never touch Apple CarPlay, USB Hubs, or already-switched AOA devices */
-    if (vid == ICCOA_USB_VID_APPLE || dev_class == 0x09u) {
+    /* Never touch Apple CarPlay (0x05AC), Huawei/Honor HiCar (0x12D1/0x339B),
+     * USB Hubs (0x09), or already-switched AOA devices */
+    if (iccoa_usb_is_strictly_ignored_vid(vid) || dev_class == 0x09u) {
         return false;
     }
     if (iccoa_usb_is_aoa_device(vid, pid)) {
@@ -359,6 +370,9 @@ int iccoa_aoa_probe_schedule_enqueue(iccoa_aoa_probe_sched_t *sched,
     }
     if (out_is_new) {
         *out_is_new = false;
+    }
+    if (iccoa_usb_is_strictly_ignored_vid((uint16_t)dev->vendor)) {
+        return ICCOA_ERR_UNSUPPORTED;
     }
 
     /* Deduplicate multi-interface insertion callbacks by physical device (path, devno, generation).
@@ -934,6 +948,11 @@ static iccoa_aoa_probe_result_t qnx_probe_execute_once(struct iccoa_usb_aoa *u,
     uint16_t pid = slot->pid;
     uint64_t age_ms = iccoa_monotonic_ms() - slot->first_seen_ms;
 
+    if (iccoa_usb_is_strictly_ignored_vid(vid)) {
+        ICCOA_LOGI(TAG, "Refusing AOA probe on strictly ignored VID %04x:%04x (zero-intrusion)", vid, pid);
+        return ICCOA_AOA_PROBE_RES_PERMANENT_SKIP;
+    }
+
     aoa_mutex_lock(&u->lock);
     struct usbd_connection *conn = u->conn;
     u->stats.aoa_probe_attempts++;
@@ -1319,6 +1338,11 @@ static void qnx_enqueue_phone_probe(struct iccoa_usb_aoa *u,
                                     const usbd_device_instance_t *inst) {
     uint16_t vid = (uint16_t)inst->ident.vendor;
     uint16_t pid = (uint16_t)inst->ident.device;
+
+    /* Defense-in-depth: NEVER enqueue Apple (0x05AC) or Huawei/Honor HiCar (0x12D1/0x339B)! */
+    if (iccoa_usb_is_strictly_ignored_vid(vid)) {
+        return;
+    }
 
     /* Fast pre-attach guard: skip Mass Storage (0x08, e.g. Samsung T7 SSD) and Hubs (0x09)
      * BEFORE scheduling so we never race with devb-umass! */
@@ -1913,6 +1937,19 @@ static void qnx_cb_insertion(struct usbd_connection *conn, usbd_device_instance_
         return;
     }
 
+    /* v1.9.3 / v2.0.0 P0 FIX: Strictly ignore Huawei (0x12D1), Honor HiCar (0x339B), and
+     * Realtek Bluetooth dongle (0x0BDA, owned by iccoa_ble_hci) at Apple-grade zero-intrusion
+     * level (NEVER usbd_attach, NEVER send AOA 51/52/53!) */
+    if (iccoa_usb_is_strictly_ignored_vid(vid)) {
+        if (inst->iface == 0u) {
+            ICCOA_LOGI(TAG, "Ignoring %s USB device %04x:%04x (path=%u devno=%u gen=%u) [zero-intrusion coexist]",
+                       (vid == ICCOA_USB_VID_REALTEK_BT) ? "Realtek BT" : "HiCar",
+                       vid, pid, (unsigned)inst->path, (unsigned)inst->devno,
+                       (unsigned)inst->generation);
+        }
+        return;
+    }
+
     bool is_aoa   = iccoa_usb_is_aoa_device(vid, pid);
     bool is_phone = iccoa_usb_is_supported_phone_vid(vid);
 
@@ -2497,7 +2534,7 @@ bool iccoa_usb_aoa_has_apple_device(const iccoa_usb_aoa_t *usb) {
 }
 
 void iccoa_usb_aoa_record_probed_vid(iccoa_usb_aoa_t *usb, uint16_t vid, uint64_t now_ms) {
-    if (!usb || vid == 0u || vid == ICCOA_USB_VID_GOOGLE || vid == ICCOA_USB_VID_APPLE) return;
+    if (!usb || vid == 0u || vid == ICCOA_USB_VID_GOOGLE || iccoa_usb_is_strictly_ignored_vid(vid)) return;
     aoa_mutex_lock(&usb->lock);
     usb->last_probed_vid       = vid;
     usb->last_probed_vid_ms    = now_ms;
@@ -2635,7 +2672,7 @@ bool iccoa_usb_aoa_has_apple_device(const iccoa_usb_aoa_t *usb) {
 }
 
 void iccoa_usb_aoa_record_probed_vid(iccoa_usb_aoa_t *usb, uint16_t vid, uint64_t now_ms) {
-    if (!usb || vid == 0u || vid == ICCOA_USB_VID_GOOGLE || vid == ICCOA_USB_VID_APPLE) return;
+    if (!usb || vid == 0u || vid == ICCOA_USB_VID_GOOGLE || iccoa_usb_is_strictly_ignored_vid(vid)) return;
     usb->last_probed_vid       = vid;
     usb->last_probed_vid_ms    = now_ms;
     usb->stats.last_probed_vid = vid;

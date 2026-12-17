@@ -21,15 +21,14 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-LLVM_BIN = os.environ.get("LLVM_BIN", r"C:\Program Files\LLVM\bin" if os.name == "nt" else "/usr/bin")
-EXE_EXT = ".exe" if os.name == "nt" else ""
-CLANG = shutil.which("clang") or os.path.join(LLVM_BIN, "clang" + EXE_EXT)
-LLD   = shutil.which("ld.lld") or os.path.join(LLVM_BIN, "ld.lld" + EXE_EXT)
-STRIP = shutil.which("llvm-strip") or os.path.join(LLVM_BIN, "llvm-strip" + EXE_EXT)
-NM    = shutil.which("llvm-nm") or os.path.join(LLVM_BIN, "llvm-nm" + EXE_EXT)
+CLANG = r"C:\Program Files\LLVM\bin\clang.exe"
+LLD   = r"C:\Program Files\LLVM\bin\ld.lld.exe"
+STRIP = r"C:\Program Files\LLVM\bin\llvm-strip.exe"
+NM    = r"C:\Program Files\LLVM\bin\llvm-nm.exe"
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-QNX_SYSROOT_ROOT = os.environ.get("QNX_SYSROOT", os.path.join(ROOT, "qnx-sysroot"))
+SCRATCH = os.path.abspath(os.path.join(ROOT, ".."))
+QNX_SYSROOT_ROOT = os.path.join(SCRATCH, "touareg-m-dash", "qnx-sysroot")
 QNX_TARGET = os.path.join(QNX_SYSROOT_ROOT, "sdp", "target", "qnx6")
 
 SRC_DIR   = os.path.join(ROOT, "src")
@@ -128,7 +127,7 @@ def audit_qnx_elf(path):
     assert not bad_undef, f"Forbidden undefined dynamic symbols: {bad_undef}"
 
     # Optional cross-check against real P2878 OEM firmware libraries (zero missing symbols)
-    ex_2878 = os.environ.get("P2878_FIRMWARE_DIR", "")
+    ex_2878 = os.path.join(SCRATCH, "Touareg_HiCar_Research", "work", "extracted_2878")
     p2878_libs = [
         os.path.join(ex_2878, "stage1", "proc", "boot", "libc.so.3"),
         os.path.join(ex_2878, "stage1", "usr", "lib", "libm.so.2"),
@@ -136,7 +135,7 @@ def audit_qnx_elf(path):
         os.path.join(ex_2878, "stage2", "lib", "libusbdi.so.2"),
     ]
     p2878_checked = "skipped (extracted_2878 absent)"
-    if ex_2878 and all(os.path.exists(lp) for lp in p2878_libs):
+    if all(os.path.exists(lp) for lp in p2878_libs):
         def _parse_dyn_syms(elf_path):
             b = open(elf_path, "rb").read()
             phoff = struct.unpack_from("<I", b, 28)[0]
@@ -293,7 +292,7 @@ def main():
             ]
             jobs.append((cmd, f"faad2/{fn}"))
 
-    # 3. All 11 touareg_iccoacd C11 modules (STRICT -Wall -Wextra -Werror!)
+    # 3. All 14 touareg_iccoacd v2.0 C11 modules (STRICT -Wall -Wextra -Werror!)
     iccoa_srcs = [
         "iccoa_aeabi.c",
         "iccoa_crc_pb.c",
@@ -303,6 +302,9 @@ def main():
         "iccoa_audio.c",
         "iccoa_vehicle.c",
         "iccoa_usb_aoa.c",
+        "iccoa_ble_hci.c",
+        "iccoa_wifi_ap.c",
+        "iccoa_chan_bus.c",
         "iccoa_cluster_shm.c",
         "iccoa_session.c",
         "main.c",

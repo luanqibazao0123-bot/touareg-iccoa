@@ -1,5 +1,19 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.8 (2026-12-17)
+
+### 有线 + 无线双模（RTL8761B BLE 敲门 + 5GHz Wi-Fi）
+
+- **原生无线 ICCOA CarLink**：新增 QNX 原生 USB-HCI 驱动 `iccoa_ble_hci`，直驱 **Realtek RTL8761B（`0BDA:8771`，兼容同家族 `0xA725` / `0x877B` / `0xB85B`）蓝牙棒**，发送 BLE `0xFCFB` 广播并托管 GATT `UnionShare` 服务，将车机 5GHz Wi-Fi 凭证交接给手机，实现「蓝牙敲门 → 5GHz Wi-Fi 直连投屏」，音视频全程走车机原生硬解。
+- **Wi-Fi 通道**：新增 `iccoa_wifi_ap`（复用途锐原车 SoftAP `bcm0`，`PF` 增量放行 `57209` / `15550`）与 `iccoa_chan_bus` 通道总线，无线媒体 / 触控 / 指令全程 5GHz TCP。
+- **蓝牙固件内置**：`iccoa_rtl8761b_fw.h` + 生成器 `tools/gen_rtl8761b_fw.py`。
+- **共享蓝牙 Hub**：内置 `:50441` 代理，单根 RTL8761B 蓝牙棒同时服务无线 HiCar 与无线 ICCOA。
+- **无线部署脚本**：`deploy/install_v20_wireless.sh`（有线 v1.9.x / v2.0.x → v2.0.8 双模幂等升级，自动追加 `0x0bda:0x8771` 规则并 100% 保留 `##` 注释与 Apple `0x05ac`）+ `deploy/rollback_v20_wireless.sh`。
+- **无线测试**：新增 `test_ble_hci`、`test_e2e_wireless`、`test_wifi_bus` 主机单元测试；`status_iccoa.sh` 新增 `0BDA:8771` / `bcm0` / `57209` / `15550` 双模状态诊断。
+- **打包**：`tools/package_v20.py`（纯 POSIX USTAR `dist/touareg_iccoa_v2.0.tar`，含 QNX ELF ABI / LF / POSIX / 隐私门禁）。
+
+---
+
 ## v1.9.2 (2026-12-11)
 
 ### 音频焦点自愈与蓝牙守卫增强

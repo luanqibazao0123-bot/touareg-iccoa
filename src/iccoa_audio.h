@@ -69,16 +69,24 @@ extern "C" {
 #define ICCOA_AUDIO_MIC_CHANNELS      1u
 
 /* Startup prebuffer thresholds (48kHz stereo frames; 48 frames = 1ms) */
-#define ICCOA_AUDIO_PREBUF_MUSIC_FRAMES 3840u   /* 80ms smooth startup prefill for music */
-#define ICCOA_AUDIO_PREBUF_MUSIC_WAIT_MS 85u
-#define ICCOA_AUDIO_PREBUF_CALL_FRAMES  2880u   /* 60ms prefill for 40ms S26U call/ring/TTS packets (prevents urun!) */
-#define ICCOA_AUDIO_PREBUF_CALL_WAIT_MS 65u
+#define ICCOA_AUDIO_PREBUF_MUSIC_FRAMES     3840u   /* 80ms smooth startup prefill for wired music */
+#define ICCOA_AUDIO_PREBUF_MUSIC_WAIT_MS    85u
+#define ICCOA_AUDIO_PREBUF_CALL_FRAMES      2880u   /* 60ms prefill for 40ms S26U call/ring/TTS packets (prevents urun!) */
+#define ICCOA_AUDIO_PREBUF_CALL_WAIT_MS     65u
+
+/* Wireless 2.4GHz/5GHz music jitter buffer thresholds (v2.0.7: wired keeps 80/160/300ms zero-regression!) */
+#define ICCOA_AUDIO_WL_PREBUF_MUSIC_FRAMES  9600u   /* 200ms wireless music startup prefill */
+#define ICCOA_AUDIO_WL_PREBUF_MUSIC_WAIT_MS 240u
+#define ICCOA_AUDIO_WL_BURST_MAX_FRAMES     3840u   /* <=80ms initial burst -> >=120ms ring cushion */
+#define ICCOA_AUDIO_WL_TARGET_WM_FRAMES     9600u   /* 200ms wireless target watermark */
+#define ICCOA_AUDIO_WL_HIGH_WM_FRAMES       15360u  /* 320ms wireless -> smooth 1-frame micro-trim */
+#define ICCOA_AUDIO_WL_HARD_MAX_FRAMES      24960u  /* 520ms wireless -> snap back to 200ms target */
 
 /* Anti-drift watermark parameters (in 48kHz stereo frames; 48 frames = 1ms) */
-#define ICCOA_AUDIO_TARGET_WM_FRAMES  3840u   /* 80ms target (within 60-100ms band) */
-#define ICCOA_AUDIO_HIGH_WM_FRAMES    7680u   /* 160ms -> smooth 1-frame micro-trim */
-#define ICCOA_AUDIO_HARD_MAX_FRAMES   14400u  /* 300ms -> snap back to 80ms target */
-#define ICCOA_AUDIO_RING_CAP_FRAMES   16384u  /* 341ms stereo ring capacity per bus */
+#define ICCOA_AUDIO_TARGET_WM_FRAMES        3840u   /* 80ms wired target (within 60-100ms band) */
+#define ICCOA_AUDIO_HIGH_WM_FRAMES          7680u   /* 160ms wired -> smooth 1-frame micro-trim */
+#define ICCOA_AUDIO_HARD_MAX_FRAMES         14400u  /* 300ms wired -> snap back to 80ms target */
+#define ICCOA_AUDIO_RING_CAP_FRAMES         32768u  /* 682ms stereo ring capacity per bus */
 
 /* Music ducking & full-duplex call gains in Q8 fixed-point (256 = 1.0x) */
 #define ICCOA_AUDIO_GAIN_FULL_Q8         256
@@ -193,6 +201,7 @@ typedef struct {
     int      tel_alsa_ready;
     int      mic_active;
     int      overlay_ducking_active;
+    int      wireless_mode;
     int      alsa_ready;
     uint64_t last_focus_release_ms;
     uint64_t next_focus_retry_ms;
@@ -280,11 +289,21 @@ size_t iccoa_audio_mixer_pull(iccoa_audio_t *ctx, int16_t *out_stereo, size_t nu
  * or avail if timed_out (drain tail frames without zero-padding to 960). */
 size_t iccoa_audio_calc_pull_frames(size_t avail, bool timed_out);
 
-/* Compute startup prebuffer frame target: 80ms (3840 frames) for music, 60ms (2880 frames) for call/ring/TTS. */
-size_t iccoa_audio_calc_prebuf_frames(bool is_call_or_overlay);
+/* Compute startup prebuffer frame target: 80ms (3840 frames) for wired music, 60ms (2880) for call/ring/TTS. */
+size_t   iccoa_audio_calc_prebuf_frames(bool is_call_or_overlay);
+size_t   iccoa_audio_calc_prebuf_frames_mode(bool is_call_or_overlay, bool wireless);
+uint32_t iccoa_audio_calc_prebuf_wait_ms(bool is_call_or_overlay, bool wireless);
 
-/* Compute safe first-burst pull frames on ALSA start/resume without draining 40ms call packets to zero. */
-size_t iccoa_audio_calc_burst_frames(size_t avail, bool is_low_lat);
+/* Compute safe first-burst pull frames on ALSA start/resume without draining packets to zero. */
+size_t   iccoa_audio_calc_burst_frames(size_t avail, bool is_low_lat);
+size_t   iccoa_audio_calc_burst_frames_mode(size_t avail, bool is_low_lat, bool wireless);
+
+/* v2.0.7: Toggle wireless jitter buffer profile (200ms/320ms/520ms); wired (false) keeps 80/160/300ms! */
+void     iccoa_audio_set_wireless_mode(iccoa_audio_t *ctx, bool wireless);
+bool     iccoa_audio_is_wireless_mode(const iccoa_audio_t *ctx);
+
+/* v2.0.7: Pure predicate deciding whether ALSA underrun/EPIPE recovery must force need_prebuf re-arm. */
+bool     iccoa_audio_should_reprebuf_on_underrun(bool alsa_is_underrun, int write_errno);
 
 /* Pull downmixed 16kHz 1ch S16_LE speech samples from TEL6 buffer (returns samples pulled). */
 size_t iccoa_audio_tel_pull(iccoa_audio_t *ctx, int16_t *out_mono, size_t max_samples);

@@ -23,12 +23,13 @@ DIST = os.path.join(HERE, "dist")
 
 DEFAULT_ECJ_CANDIDATES = [
     os.environ.get("ECJ_JAR", ""),
-    os.path.join(HERE, "tools", "ecj.jar"),
+    r"C:\Users\Administrator\.gemini\antigravity\brain\7b3aaeed-cc59-4d5b-8bf9-7b79af577936\scratch\tools\ecj.jar",
 ]
 
 DEFAULT_JDK_CANDIDATES = [
     os.environ.get("JDK8_HOME", ""),
-    os.environ.get("JAVA_HOME", ""),
+    r"C:\Users\Administrator\.gemini\antigravity\scratch\touareg-scrcpy\tools\jdk8\jdk8u514-b01",
+    r"C:\Users\Administrator\.gemini\antigravity\scratch\touareg-m-dash\jdk8\jdk8u432-b06",
 ]
 
 
@@ -116,7 +117,7 @@ def main():
         "Manifest-Version: 1.0\r\n"
         "Bundle-SymbolicName: vwiccoa.VWICCOABridge\r\n"
         "Bundle-Name: VWICCOABridge\r\n"
-        "Bundle-Version: 1.9.2\r\n"
+        "Bundle-Version: 1.9.3\r\n"
         "Bundle-ManifestVersion: 2\r\n"
         "Bundle-Activator: vwiccoa.Activator\r\n"
         "Import-Package: org.osgi.framework\r\n"

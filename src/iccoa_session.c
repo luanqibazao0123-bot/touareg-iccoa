@@ -172,9 +172,15 @@ struct iccoa_session {
     iccoa_audio_t        *audio;
     iccoa_vehicle_t      *vehicle;
     iccoa_cluster_shm_t  *cluster_shm;
-    iccoa_mux_t          *mux;
+    iccoa_wifi_ap_t      *wifi_ap;
+    iccoa_chan_bus_t     *bus;
     uint16_t              probed_vid;
     uint8_t               detected_brand_id;
+    iccoa_session_peer_cb_t on_peer_connected;
+    void                 *peer_cb_user;
+    bool                  peer_connected;
+    uint64_t              peer_gen;
+    char                  peer_ip[64];
 
     iccoa_auth_session_t  auth;
     iccoa_mpegts_t        mpegts;
@@ -214,12 +220,19 @@ struct iccoa_session {
     bool                  initial_idr_sent;
     char                  rtsp_pres_url[256];
     char                  rtsp_session_id[128];
+    bool                  rtsp_pres_url_from_peer;
     bool                  rtsp_m1_done;
     bool                  rtsp_m2_done;
     bool                  rtsp_m3_done;
     bool                  rtsp_m4_done;
     bool                  rtsp_m6_sent;
     bool                  rtsp_playing;
+    bool                  wfd_force_tcp_rtp;
+    bool                  wifi_prefer_rtp_tcp;
+    uint32_t              wifi_freq_mhz;
+    bool                  rtsp_use_udp_rtp;
+    bool                  rtsp_m6_tcp_fallback_tried;
+    bool                  rtsp_m6_udp_fallback_tried;
 
     /* v1.4 non-blocking post-(AUTH+CONTROL) settling delay & WFD profile controls */
     uint32_t              rtsp_activate_delay_ms;
@@ -325,7 +338,7 @@ static int sess_send_ucar_encrypted(iccoa_session_t *s, int32_t port,
                                     uint8_t data_format, uint8_t msg_type,
                                     uint32_t seq,
                                     const uint8_t *body, size_t body_len) {
-    if (!s || !s->mux || !s->has_session_key) {
+    if (!s || !s->bus || !s->has_session_key) {
         return ICCOA_ERR_PROTO;
     }
 
@@ -363,7 +376,7 @@ static int sess_send_ucar_encrypted(iccoa_session_t *s, int32_t port,
                                         enc_buf, enc_cap, &enc_len);
     }
     if (rc == ICCOA_OK) {
-        rc = iccoa_mux_send_port(s->mux, port, enc_buf, enc_len);
+        rc = iccoa_chan_bus_send_port(s->bus, port, enc_buf, enc_len);
     }
 
     if (plain_buf != stack_plain) free(plain_buf);
@@ -374,7 +387,7 @@ static int sess_send_ucar_encrypted(iccoa_session_t *s, int32_t port,
 static void sess_send_mandatory_ack(iccoa_session_t *s, int32_t port, uint32_t req_seq) {
     uint8_t ack20[ICCOA_UCAR_HEADER_SIZE];
     if (iccoa_build_ack_header(ack20, req_seq, iccoa_time_sec()) == ICCOA_OK) {
-        if (iccoa_mux_send_port(s->mux, port, ack20, sizeof(ack20)) == ICCOA_OK) {
+        if (iccoa_chan_bus_send_port(s->bus, port, ack20, sizeof(ack20)) == ICCOA_OK) {
             sess_lock(&s->lock);
             s->stats.acks_sent++;
             sess_unlock(&s->lock);
@@ -414,8 +427,16 @@ static void sess_deactivate_video_flags(iccoa_session_t *s, bool keep_native59_f
             sess_remove_flag_file(s->flag_native59_path);
         }
     }
-    if (s->video_claimed) {
-        s->video_claimed = false;
+    sess_lock(&s->lock);
+    bool was_claimed = s->video_claimed;
+    s->video_claimed = false;
+    s->video_armed_ms        = 0u;
+    s->ever_saw_visible_rect = false;
+    s->view_hide_pending     = false;
+    s->view_hide_pending_ms  = 0u;
+    s->stats.view_hide_pending = false;
+    sess_unlock(&s->lock);
+    if (was_claimed) {
         if (s->nvdec) {
             if (!sess_nvdec_is_native59(s)) {
                 iccoa_nvdec_set_hidden(s->nvdec, 1);
@@ -423,10 +444,6 @@ static void sess_deactivate_video_flags(iccoa_session_t *s, bool keep_native59_f
             iccoa_nvdec_release(s->nvdec);
         }
     }
-    s->video_armed_ms        = 0u;
-    s->ever_saw_visible_rect = false;
-    s->view_hide_pending     = false;
-    s->stats.view_hide_pending = false;
     if (s->audio) {
         iccoa_audio_focus_end(s->audio);
         s->bg_focus_released = true;
@@ -510,8 +527,9 @@ static void sess_sync_foreground(iccoa_session_t *s) {
             s->stats.foreground = false;
             sess_release_all_touches(s, 0, 0, true);
             /* P0-5 FIX: Under NATIVE59, NEVER set SCR_PROP_VISIBLE=0 on transient occlusion
-             * (displaymanager owns cid=59 visibility cleanly over reverse cam / AC / popups!). */
-            if (s->nvdec && !sess_nvdec_is_native59(s)) {
+             * (displaymanager owns cid=59 visibility cleanly over reverse cam / AC / popups!).
+             * v2.0.3 P0 FIX: Strictly gate NVDEC visibility on video_claimed. */
+            if (s->nvdec && s->video_claimed && !sess_nvdec_is_native59(s)) {
                 iccoa_nvdec_set_hidden(s->nvdec, 1);
             }
             if (!must_pause_phone) {
@@ -552,36 +570,38 @@ static void sess_sync_foreground(iccoa_session_t *s) {
                 s->bg_focus_released = true;
             }
         }
-    } else if (!s->foreground) {
-        s->foreground                = true;
-        s->stats.foreground          = true;
-        s->bg_focus_released         = false;
-        s->deferred_bg_focus_release = false;
-        if (s->nvdec && !sess_nvdec_is_native59(s)) {
-            iccoa_nvdec_set_hidden(s->nvdec, 0);
-        }
+    } else {
         if (s->has_session_key && s->phone_in_bg) {
             (void)iccoa_session_send_foreground(s, true);
             s->phone_in_bg = false;
         }
-        bool hfp_busy = (s->last_active_conn == 103 || s->last_active_conn == 104 ||
-                         s->last_active_conn == 106 || s->last_active_conn == 174) ||
-                        (s->audio && iccoa_audio_is_phone_call_active(s->audio));
-        if (s->audio && !s->carplay_yielded) {
-            iccoa_audio_session_hfp_yield(s->audio);
-            if (s->call_signal_active) {
-                iccoa_audio_set_call_session_active(s->audio, true);
+        if (!s->foreground) {
+            s->foreground                = true;
+            s->stats.foreground          = true;
+            s->bg_focus_released         = false;
+            s->deferred_bg_focus_release = false;
+            if (s->nvdec && s->video_claimed && !sess_nvdec_is_native59(s)) {
+                iccoa_nvdec_set_hidden(s->nvdec, 0);
             }
-            if (hfp_busy) {
-                s->pending_post_call_reacquire = true;
-                s->stats.pending_post_call_reacquire = true;
-            } else {
-                iccoa_audio_focus_reacquire(s->audio, s->last_active_ent_conn);
+            bool hfp_busy = (s->last_active_conn == 103 || s->last_active_conn == 104 ||
+                             s->last_active_conn == 106 || s->last_active_conn == 174) ||
+                            (s->audio && iccoa_audio_is_phone_call_active(s->audio));
+            if (s->audio && s->video_claimed && !s->carplay_yielded) {
+                iccoa_audio_session_hfp_yield(s->audio);
+                if (s->call_signal_active) {
+                    iccoa_audio_set_call_session_active(s->audio, true);
+                }
+                if (hfp_busy) {
+                    s->pending_post_call_reacquire = true;
+                    s->stats.pending_post_call_reacquire = true;
+                } else {
+                    iccoa_audio_focus_reacquire(s->audio, s->last_active_ent_conn);
+                }
             }
-        }
-        /* v1.5 P0-3 Trigger #2: request immediate IDR keyframe when returning from background */
-        if (s->rtsp_playing && !s->carplay_yielded) {
-            (void)sess_request_idr_at(s, "foreground_resume", iccoa_monotonic_ms());
+            /* v1.5 P0-3 Trigger #2: request immediate IDR keyframe when returning from background */
+            if (s->rtsp_playing && !s->carplay_yielded) {
+                (void)sess_request_idr_at(s, "foreground_resume", iccoa_monotonic_ms());
+            }
         }
     }
 }
@@ -630,8 +650,27 @@ static void sess_leave_carplay_yield(iccoa_session_t *s, uint64_t now_ms) {
     sess_sync_foreground(s);
 }
 
+static bool sess_external_should_yield(iccoa_session_t *s, uint32_t *out_mask) {
+    uint32_t mask = ICCOA_INTERLOCK_NONE;
+    if (s) {
+        if (s->vehicle != NULL && iccoa_vehicle_is_carplay_active(s->vehicle)) {
+            mask |= ICCOA_INTERLOCK_CARPLAY;
+        }
+        if (s->wifi_ap != NULL) {
+            uint32_t wmask = ICCOA_INTERLOCK_NONE;
+            if (iccoa_wifi_ap_should_yield(s->wifi_ap, &wmask)) {
+                mask |= wmask;
+            }
+        }
+    }
+    if (out_mask) {
+        *out_mask = mask;
+    }
+    return (mask != ICCOA_INTERLOCK_NONE);
+}
+
 static void sess_ensure_video_active(iccoa_session_t *s, uint64_t now_ms) {
-    bool cp_active = (s->vehicle != NULL) && iccoa_vehicle_is_carplay_active(s->vehicle);
+    bool cp_active = sess_external_should_yield(s, NULL);
     if (cp_active || s->power_off) {
         if (!s->carplay_yielded && cp_active) {
             sess_enter_carplay_yield(s);
@@ -645,15 +684,17 @@ static void sess_ensure_video_active(iccoa_session_t *s, uint64_t now_ms) {
     }
 
     if (!s->video_claimed) {
+        s->foreground       = !s->power_off && !s->carplay_yielded && !s->veh_occluded;
+        s->stats.foreground = s->foreground;
         if (s->nvdec) {
             if (iccoa_nvdec_claim(s->nvdec) == 0 && !sess_nvdec_is_native59(s)) {
                 iccoa_nvdec_set_hidden(s->nvdec, s->foreground ? 0 : 1);
             }
         }
-        s->video_claimed         = true;
-        s->video_armed_ms        = now_ms;
-        s->ever_saw_visible_rect = false;
         sess_lock(&s->lock);
+        s->video_claimed           = true;
+        s->video_armed_ms          = now_ms;
+        s->ever_saw_visible_rect   = false;
         s->view_occluded           = false;
         s->view_hide_pending       = false;
         s->view_hide_pending_ms    = 0u;
@@ -813,7 +854,7 @@ static void sess_handle_auth_pkt(iccoa_session_t *s, const uint8_t *pkt, size_t 
     size_t resp_len = 0;
     int rc = iccoa_auth_handle_packet(&s->auth, pkt, pkt_len, resp, sizeof(resp), &resp_len);
     if (resp_len > 0) {
-        (void)iccoa_mux_send_port(s->mux, ICCOA_PORT_AUTH, resp, resp_len);
+        (void)iccoa_chan_bus_send_port(s->bus, ICCOA_PORT_AUTH, resp, resp_len);
     }
 
     if (rc == ICCOA_OK && s->auth.confirmed) {
@@ -827,7 +868,11 @@ static void sess_handle_auth_pkt(iccoa_session_t *s, const uint8_t *pkt, size_t 
         s->stats.negotiated_work_modes   = s->auth.negotiated_work_modes;
         sess_unlock(&s->lock);
         s->last_hb_tx_ms = iccoa_monotonic_ms();
-        iccoa_mux_set_auth_confirmed(s->mux, true);
+        if (iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT &&
+            s->auth.connection_info[0] != '\0') {
+            (void)iccoa_chan_bus_set_peer_ip(s->bus, s->auth.connection_info);
+        }
+        iccoa_chan_bus_set_auth_confirmed(s->bus, true);
         uint8_t brand_id = iccoa_brand_detect(s->auth.peer_model, s->auth.peer_product_name, s->probed_vid);
         s->detected_brand_id       = brand_id;
         s->stats.detected_brand_id = brand_id;
@@ -1377,7 +1422,10 @@ static void sess_handle_sensor_pkt(iccoa_session_t *s, const uint8_t *pkt, size_
 
 int iccoa_session_send_sensor_update(iccoa_session_t *sess, const iccoa_vehicle_status_t *st) {
     if (!sess || !st || !sess->has_session_key) return ICCOA_ERR_PROTO;
-    if (iccoa_mux_get_channel_for_port(sess->mux, ICCOA_PORT_SENSOR) == 0u) {
+    if (iccoa_chan_bus_get_channel_for_port(sess->bus, ICCOA_PORT_SENSOR) == 0u) {
+        if (iccoa_chan_bus_get_mode(sess->bus) == ICCOA_XPORT_WIFI_DIRECT && sess->auth.confirmed) {
+            (void)iccoa_chan_bus_connect_port(sess->bus, ICCOA_PORT_SENSOR);
+        }
         return ICCOA_ERR_NOT_FOUND;
     }
 
@@ -1436,11 +1484,21 @@ int iccoa_session_send_sensor_update(iccoa_session_t *sess, const iccoa_vehicle_
 static int rtsp_send_text(iccoa_session_t *s, const char *txt) {
     if (!s || !txt) return ICCOA_ERR_INVAL;
     size_t len = strlen(txt);
-    int rc = iccoa_mux_send_port(s->mux, ICCOA_PORT_RTSP, (const uint8_t *)txt, len);
+    int rc = iccoa_chan_bus_send_port(s->bus, ICCOA_PORT_RTSP, (const uint8_t *)txt, len);
     if (rc == ICCOA_OK) {
         s->stats.rtsp_msgs_tx++;
     }
     return rc;
+}
+
+static uint16_t sess_get_rtsp_rtp_port(const iccoa_session_t *s) {
+    if (s && s->bus && iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT) {
+        uint16_t bp = iccoa_chan_bus_get_bound_port(s->bus, ICCOA_PORT_RTP, s->rtsp_use_udp_rtp);
+        if (bp > 0u) {
+            return bp;
+        }
+    }
+    return (uint16_t)ICCOA_PORT_RTP;
 }
 
 static bool rtsp_is_idr_cseq(const iccoa_session_t *s, uint32_t cseq) {
@@ -1451,8 +1509,15 @@ static bool rtsp_is_idr_cseq(const iccoa_session_t *s, uint32_t cseq) {
     return false;
 }
 
+uint32_t iccoa_session_calc_idr_cooldown_ms(iccoa_xport_mode_t mode, uint32_t wifi_freq_mhz) {
+    if (mode == ICCOA_XPORT_WIFI_DIRECT && wifi_freq_mhz > 0u && wifi_freq_mhz < 5000u) {
+        return ICCOA_RTSP_IDR_MIN_INTERVAL_24G_MS;
+    }
+    return ICCOA_RTSP_IDR_MIN_INTERVAL_MS;
+}
+
 static int sess_request_idr_at(iccoa_session_t *sess, const char *reason, uint64_t now_ms) {
-    if (!sess || !sess->mux) return ICCOA_ERR_INVAL;
+    if (!sess || !sess->bus) return ICCOA_ERR_INVAL;
 
     uint32_t cseq = 0u;
     char pres_url[256];
@@ -1464,12 +1529,14 @@ static int sess_request_idr_at(iccoa_session_t *sess, const char *reason, uint64
         sess_unlock(&sess->lock);
         return ICCOA_ERR_PROTO;
     }
+    uint32_t min_idr_ms = iccoa_session_calc_idr_cooldown_ms(
+        iccoa_chan_bus_get_mode(sess->bus), sess->wifi_freq_mhz);
     if (sess->last_idr_req_ms != 0u && now_ms >= sess->last_idr_req_ms &&
-        (now_ms - sess->last_idr_req_ms) < ICCOA_RTSP_IDR_MIN_INTERVAL_MS) {
+        (now_ms - sess->last_idr_req_ms) < (uint64_t)min_idr_ms) {
         sess_unlock(&sess->lock);
         return ICCOA_ERR_AGAIN;
     }
-    if (iccoa_mux_get_channel_for_port(sess->mux, ICCOA_PORT_RTSP) == 0u) {
+    if (iccoa_chan_bus_get_channel_for_port(sess->bus, ICCOA_PORT_RTSP) == 0u) {
         sess_unlock(&sess->lock);
         return ICCOA_ERR_NOT_FOUND;
     }
@@ -1671,6 +1738,52 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
         if (status != 200) {
             char hdr_dump[560];
             rtsp_format_log_snippet(hdrs, hdr_dump, sizeof(hdr_dump));
+            if (status == 461 &&
+                s->rtsp_m6_sent && s->rtsp_m7_cseq == 0u &&
+                (cseq == 0u || cseq == s->rtsp_m6_cseq) &&
+                iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT &&
+                s->rtsp_use_udp_rtp && !s->rtsp_m6_tcp_fallback_tried) {
+                /* Wireless phone rejected RTP/AVP/UDP with 461 Unsupported Transport ->
+                 * seamlessly fall back to RTP/AVP/TCP;unicast;client_port=<port>! */
+                s->rtsp_use_udp_rtp           = false;
+                s->rtsp_m6_tcp_fallback_tried = true;
+                s->rtsp_m6_cseq               = ++s->rtsp_cseq;
+                uint16_t tcp_port             = sess_get_rtsp_rtp_port(s);
+                char m6_tcp[512];
+                snprintf(m6_tcp, sizeof(m6_tcp),
+                         "SETUP %s RTSP/1.0\r\n"
+                         "CSeq: %u\r\n"
+                         "Transport: RTP/AVP/TCP;unicast;client_port=%u\r\n"
+                         "\r\n",
+                         s->rtsp_pres_url, (unsigned)s->rtsp_m6_cseq, (unsigned)tcp_port);
+                (void)rtsp_send_text(s, m6_tcp);
+                ICCOA_LOGW(TAG, "RTSP M6 UDP returned 461 Unsupported Transport -> auto-retrying M6 with RTP/AVP/TCP;unicast;client_port=%u (CSeq=%u)",
+                           (unsigned)tcp_port, (unsigned)s->rtsp_m6_cseq);
+                return;
+            }
+            if (status == 461 &&
+                s->rtsp_m6_sent && s->rtsp_m7_cseq == 0u &&
+                (cseq == 0u || cseq == s->rtsp_m6_cseq) &&
+                iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT &&
+                !s->wfd_force_tcp_rtp && !s->rtsp_use_udp_rtp && !s->rtsp_m6_udp_fallback_tried) {
+                /* Wireless phone rejected 2.4GHz preferred RTP/AVP/TCP with 461 ->
+                 * seamlessly fall back to RTP/AVP/UDP;unicast;client_port=<port>! */
+                s->rtsp_use_udp_rtp           = true;
+                s->rtsp_m6_udp_fallback_tried = true;
+                s->rtsp_m6_cseq               = ++s->rtsp_cseq;
+                uint16_t udp_port             = sess_get_rtsp_rtp_port(s);
+                char m6_udp[512];
+                snprintf(m6_udp, sizeof(m6_udp),
+                         "SETUP %s RTSP/1.0\r\n"
+                         "CSeq: %u\r\n"
+                         "Transport: RTP/AVP/UDP;unicast;client_port=%u\r\n"
+                         "\r\n",
+                         s->rtsp_pres_url, (unsigned)s->rtsp_m6_cseq, (unsigned)udp_port);
+                (void)rtsp_send_text(s, m6_udp);
+                ICCOA_LOGW(TAG, "RTSP M6 TCP returned 461 Unsupported Transport -> auto-retrying M6 with RTP/AVP/UDP;unicast;client_port=%u (CSeq=%u)",
+                           (unsigned)udp_port, (unsigned)s->rtsp_m6_cseq);
+                return;
+            }
             ICCOA_LOGE(TAG, "RTSP error response (CSeq=%u, status=%d, stage=%d): %s",
                        (unsigned)cseq, status, s->wfd_profile_stage, hdr_dump);
             if (s->rtsp_m6_sent && s->rtsp_m7_cseq == 0u &&
@@ -1699,6 +1812,17 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
                            (unsigned)cseq, status_line);
                 return;
             }
+            /* Inspect negotiated Transport header in M6 200 OK (UDP vs TCP) */
+            char xport_hdr[128];
+            rtsp_extract_header_val(hdrs, "Transport", xport_hdr, sizeof(xport_hdr));
+            bool udp_ok = s->rtsp_use_udp_rtp;
+            if (xport_hdr[0] != '\0') {
+                if (ascii_contains_ci(xport_hdr, "RTP/AVP/TCP")) {
+                    udp_ok = false;
+                } else if (ascii_contains_ci(xport_hdr, "RTP/AVP/UDP")) {
+                    udp_ok = true;
+                }
+            }
             /* M6 SETUP 200 OK with valid Session -> send M7 PLAY immediately */
             s->rtsp_m7_cseq = ++s->rtsp_cseq;
             char req[512];
@@ -1712,11 +1836,13 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
                      s->rtsp_session_id);
             if (rtsp_send_text(s, req) == ICCOA_OK) {
                 sess_lock(&s->lock);
-                s->stats.rtsp_m6_ok = true;
+                s->stats.rtsp_m6_ok          = true;
+                s->stats.rtsp_udp_negotiated = udp_ok;
                 sess_unlock(&s->lock);
             }
-            ICCOA_LOGI(TAG, "RTSP M6 200 OK (Session=%s, stage=%d) -> sent M7 PLAY (CSeq=%u)",
-                       s->rtsp_session_id, s->wfd_profile_stage, (unsigned)s->rtsp_m7_cseq);
+            ICCOA_LOGI(TAG, "RTSP M6 200 OK (Session=%s, rtp=%s, stage=%d) -> sent M7 PLAY (CSeq=%u)",
+                       s->rtsp_session_id, udp_ok ? "UDP" : "TCP",
+                       s->wfd_profile_stage, (unsigned)s->rtsp_m7_cseq);
         } else if (cseq != 0u && cseq == s->rtsp_m7_cseq) {
             s->rtsp_playing        = true;
             s->state               = ICCOA_SESS_STREAMING;
@@ -1811,12 +1937,15 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
             ? "none"
             : "AAC 0000000F 00";
 
+        const char *rtp_proto_m3 = s->rtsp_use_udp_rtp ? "RTP/AVP/UDP" : "RTP/AVP/TCP";
+        uint16_t rtp_port_m3 = sess_get_rtsp_rtp_port(s);
+
         char m3_body[1024];
         snprintf(m3_body, sizeof(m3_body),
                  "%s"
                  "wfd_video_formats: %s\r\n"
                  "wfd_audio_codecs: %s\r\n"
-                 "wfd_client_rtp_ports: RTP/AVP/TCP;unicast %d 0 mode=play\r\n"
+                 "wfd_client_rtp_ports: %s;unicast %u 0 mode=play\r\n"
                  "wfd_uibc_capability: input_category_list=GENERIC;generic_cap_list=Keyboard, Mouse, SingleTouch, MultiTouch;hidc_cap_list=none;port=%d;uibc_encrypted=false\r\n"
                  "wfd_coupled_sink: none\r\n"
                  "wfd_content_protection: none\r\n"
@@ -1824,7 +1953,7 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
                  car_mode_line,
                  video_formats_val,
                  audio_codecs_val,
-                 ICCOA_PORT_RTP, ICCOA_PORT_UIBC);
+                 rtp_proto_m3, (unsigned)rtp_port_m3, ICCOA_PORT_UIBC);
 
         char m3_resp[1400];
         snprintf(m3_resp, sizeof(m3_resp),
@@ -1838,13 +1967,13 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
         (void)rtsp_send_text(s, m3_resp);
         s->rtsp_m3_done = true;
         if (s->wfd_omit_car_mode) {
-            ICCOA_LOGI(TAG, "RTSP M3 GET_PARAMETER replied (stage=%d no-car-mode CEA[5]=1280x720p30 audio=%s MultiTouch)",
-                       s->wfd_profile_stage, s->wfd_disable_audio ? "none" : "AAC-only");
+            ICCOA_LOGI(TAG, "RTSP M3 GET_PARAMETER replied (stage=%d no-car-mode CEA[5]=1280x720p30 audio=%s rtp=%s MultiTouch)",
+                       s->wfd_profile_stage, s->wfd_disable_audio ? "none" : "AAC-only", rtp_proto_m3);
         } else {
-            ICCOA_LOGI(TAG, "RTSP M3 GET_PARAMETER replied (stage=%d %u:%u@%u audio=%s MultiTouch)",
+            ICCOA_LOGI(TAG, "RTSP M3 GET_PARAMETER replied (stage=%d %u:%u@%u audio=%s rtp=%s MultiTouch)",
                        s->wfd_profile_stage,
                        (unsigned)s->cfg.video_w, (unsigned)s->cfg.video_h, (unsigned)s->cfg.fps,
-                       s->wfd_disable_audio ? "none" : "AAC-only");
+                       s->wfd_disable_audio ? "none" : "AAC-only", rtp_proto_m3);
         }
         return;
     }
@@ -1852,7 +1981,22 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
     /* Case 4: M4 / M5 SET_PARAMETER */
     if (strncmp(hdrs, "SET_PARAMETER ", 14) == 0) {
         if (body && body[0] != '\0') {
+            char prev_url[256];
+            snprintf(prev_url, sizeof(prev_url), "%s", s->rtsp_pres_url);
             rtsp_extract_presentation_url(body, s->rtsp_pres_url, sizeof(s->rtsp_pres_url));
+            if (strcmp(prev_url, s->rtsp_pres_url) != 0) {
+                s->rtsp_pres_url_from_peer = true;
+            }
+            /* Wireless M4 transport negotiation: honor phone's explicit RTP/AVP/TCP or RTP/AVP/UDP
+             * (2.4GHz wifi_prefer_rtp_tcp still honors phone UDP for full compatibility unless wfd_force_tcp_rtp). */
+            if (iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT &&
+                ascii_contains_ci(body, "wfd_client_rtp_ports:")) {
+                if (ascii_contains_ci(body, "RTP/AVP/TCP")) {
+                    s->rtsp_use_udp_rtp = false;
+                } else if (ascii_contains_ci(body, "RTP/AVP/UDP") && !s->wfd_force_tcp_rtp) {
+                    s->rtsp_use_udp_rtp = true;
+                }
+            }
         }
 
         char ok[256];
@@ -1861,19 +2005,22 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
 
         if (body && ascii_contains_ci(body, "wfd_trigger_method:") &&
             ascii_contains_ci(body, "SETUP")) {
-            /* M5 trigger SETUP -> immediately send M6 SETUP with client_port=15550 */
+            /* M5 trigger SETUP -> immediately send M6 SETUP with client_port=<rtp_port> */
+            const char *rtp_proto_m6 = s->rtsp_use_udp_rtp ? "RTP/AVP/UDP" : "RTP/AVP/TCP";
+            uint16_t rtp_port_m6 = sess_get_rtsp_rtp_port(s);
             s->rtsp_m6_cseq = ++s->rtsp_cseq;
             s->rtsp_m6_sent = true;
             char m6[512];
             snprintf(m6, sizeof(m6),
                      "SETUP %s RTSP/1.0\r\n"
                      "CSeq: %u\r\n"
-                     "Transport: RTP/AVP/TCP;unicast;client_port=%d\r\n"
+                     "Transport: %s;unicast;client_port=%u\r\n"
                      "\r\n",
-                     s->rtsp_pres_url, (unsigned)s->rtsp_m6_cseq, ICCOA_PORT_RTP);
+                     s->rtsp_pres_url, (unsigned)s->rtsp_m6_cseq, rtp_proto_m6, (unsigned)rtp_port_m6);
             (void)rtsp_send_text(s, m6);
-            ICCOA_LOGI(TAG, "RTSP M5 trigger SETUP -> sent M6 SETUP (url='%s', Transport='RTP/AVP/TCP;unicast;client_port=%d', CSeq=%u, stage=%d)",
-                       s->rtsp_pres_url, ICCOA_PORT_RTP, (unsigned)s->rtsp_m6_cseq, s->wfd_profile_stage);
+            ICCOA_LOGI(TAG, "RTSP M5 trigger SETUP -> sent M6 SETUP (url='%s', Transport='%s;unicast;client_port=%u', CSeq=%u, stage=%d)",
+                       s->rtsp_pres_url, rtp_proto_m6, (unsigned)rtp_port_m6,
+                       (unsigned)s->rtsp_m6_cseq, s->wfd_profile_stage);
         } else if (body && ascii_contains_ci(body, "wfd_trigger_method:") &&
                    ascii_contains_ci(body, "TEARDOWN")) {
             s->disconnected_by_peer = true;
@@ -2005,9 +2152,9 @@ static void map_canvas_to_video(const iccoa_session_t *s, int cx, int cy, int *v
 
 static void uibc_send_json(iccoa_session_t *s, const char *json) {
     if (!s || !json || !s->alive) return;
-    if (iccoa_mux_get_channel_for_port(s->mux, ICCOA_PORT_UIBC) == 0u) return;
+    if (iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_UIBC) == 0u) return;
     size_t len = strlen(json);
-    if (iccoa_mux_send_port(s->mux, ICCOA_PORT_UIBC, (const uint8_t *)json, len) == ICCOA_OK) {
+    if (iccoa_chan_bus_send_port(s->bus, ICCOA_PORT_UIBC, (const uint8_t *)json, len) == ICCOA_OK) {
         sess_lock(&s->lock);
         s->stats.uibc_events_tx++;
         sess_unlock(&s->lock);
@@ -2180,18 +2327,23 @@ static void sess_drain_ucar_stream(iccoa_session_t *s, int32_t port,
 }
 
 static void sess_request_auth_rtp_once(iccoa_session_t *s) {
-    if (!s || !s->mux || s->requested_auth_rtp) return;
+    if (!s || !s->bus || s->requested_auth_rtp) return;
+    if (iccoa_chan_bus_get_mode(s->bus) != ICCOA_XPORT_USB_AOA) {
+        /* Wireless WIFI_DIRECT has zero Ch1 CreateSocket: AUTH(57209) & RTP(15550) are native listeners */
+        s->requested_auth_rtp = true;
+        return;
+    }
     s->requested_auth_rtp = true;
     bool need_auth = (!s->auth.confirmed &&
-                      iccoa_mux_get_channel_for_port(s->mux, ICCOA_PORT_AUTH) == 0u);
-    bool need_rtp  = (iccoa_mux_get_channel_for_port(s->mux, ICCOA_PORT_RTP) == 0u);
+                      iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_AUTH) == 0u);
+    bool need_rtp  = (iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_RTP) == 0u);
     /* STRICT S26U ORDER: AUTH(57209) MUST precede RTP(15550) so phone LK6/d.a barrier
      * unlocks with 57209 ready before CarAuthClient dials 127.0.0.1:57209! */
     if (need_auth) {
-        (void)iccoa_mux_request_channel(s->mux, ICCOA_PORT_AUTH, ICCOA_MUX_MSG_TYPE_UCAR);
+        (void)iccoa_chan_bus_request_channel(s->bus, ICCOA_PORT_AUTH, ICCOA_MUX_MSG_TYPE_UCAR);
     }
     if (need_rtp) {
-        (void)iccoa_mux_request_channel(s->mux, ICCOA_PORT_RTP, ICCOA_MUX_MSG_TYPE_RAW);
+        (void)iccoa_chan_bus_request_channel(s->bus, ICCOA_PORT_RTP, ICCOA_MUX_MSG_TYPE_RAW);
     }
     if (need_auth || need_rtp) {
         ICCOA_LOGI(TAG, "Requested dynamic channels from phone (auth=%d rtp=%d)",
@@ -2200,14 +2352,14 @@ static void sess_request_auth_rtp_once(iccoa_session_t *s) {
 }
 
 static void sess_try_activate_deferred_channels(iccoa_session_t *s) {
-    if (!s || !s->mux || !s->auth.confirmed) {
+    if (!s || !s->bus || !s->auth.confirmed) {
         return;
     }
-    if (iccoa_mux_get_channel_for_port(s->mux, ICCOA_PORT_CONTROL) == 0u) {
+    if (iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_CONTROL) == 0u) {
         return;
     }
     if (s->deferred_armed) {
-        int extra = iccoa_mux_activate_all_deferred(s->mux);
+        int extra = iccoa_chan_bus_activate_all_deferred(s->bus);
         if (extra > 0) {
             ICCOA_LOGI(TAG, "Activated %d late deferred channel(s) (stage=%d)",
                        extra, s->wfd_profile_stage);
@@ -2217,8 +2369,8 @@ static void sess_try_activate_deferred_channels(iccoa_session_t *s) {
     if (s->rtsp_activate_delay_ms == 0u) {
         s->deferred_arm_pending = false;
         s->deferred_armed       = true;
-        iccoa_mux_set_control_ready(s->mux, true);
-        int activated = iccoa_mux_activate_all_deferred(s->mux);
+        iccoa_chan_bus_set_control_ready(s->bus, true);
+        int activated = iccoa_chan_bus_activate_all_deferred(s->bus);
         if (activated > 0) {
             ICCOA_LOGI(TAG, "Activated %d deferred channel(s) after AUTH + CONTROL(57219) (delay=0ms, stage=%d)",
                        activated, s->wfd_profile_stage);
@@ -2230,6 +2382,56 @@ static void sess_try_activate_deferred_channels(iccoa_session_t *s) {
         s->deferred_arm_pending = true;
         ICCOA_LOGI(TAG, "AUTH+CONTROL ready -> settling %ums before activating deferred RTSP(7236)/UIBC(4321) (stage=%d)",
                    (unsigned)s->rtsp_activate_delay_ms, s->wfd_profile_stage);
+    }
+}
+
+static void sess_release_local_subsystems(iccoa_session_t *sess);
+static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t mode);
+
+static void on_bus_peer_connected(void *user, const char *peer_ip) {
+    iccoa_session_t *s = (iccoa_session_t *)user;
+    if (!s || !peer_ip) return;
+
+    sess_lock(&s->lock);
+    bool was_active_session = s->has_session_key || s->rtsp_m6_sent ||
+                              s->rtsp_playing || s->video_claimed ||
+                              (s->state >= ICCOA_SESS_AUTHENTICATED);
+    sess_unlock(&s->lock);
+
+    if (was_active_session) {
+        ICCOA_LOGI(TAG, "Fast wireless reconnect on AUTH(57209) from %s -> resetting prior active session state",
+                   peer_ip);
+        sess_release_local_subsystems(s);
+        sess_reset_protocol_state(s, ICCOA_XPORT_WIFI_DIRECT);
+    } else {
+        /* Pre-AUTH retry (e.g., QUICK -> NEED_NORMAL -> immediate NORMAL): drop stale auth bytes, keep PIN */
+        sess_lock(&s->lock);
+        s->acc_auth.len = 0u;
+        s->disconnected_by_peer = false;
+        s->ctrl_disconnect_sent = false;
+        s->alive = true;
+        sess_unlock(&s->lock);
+        iccoa_auth_session_reset(&s->auth);
+    }
+
+    sess_lock(&s->lock);
+    s->peer_connected       = true;
+    s->stats.peer_connected = true;
+    s->peer_gen++;
+    s->stats.peer_connects  = s->peer_gen;
+    snprintf(s->peer_ip, sizeof(s->peer_ip), "%s", peer_ip);
+    snprintf(s->stats.peer_ip, sizeof(s->stats.peer_ip), "%s", peer_ip);
+    if (!s->rtsp_pres_url_from_peer && peer_ip[0] != '\0') {
+        snprintf(s->rtsp_pres_url, sizeof(s->rtsp_pres_url), "rtsp://%s/wfd1.0/streamid=0", peer_ip);
+    }
+    uint64_t gen = s->peer_gen;
+    iccoa_session_peer_cb_t cb = s->on_peer_connected;
+    void *cb_user = s->peer_cb_user;
+    sess_unlock(&s->lock);
+    ICCOA_LOGI(TAG, "Wireless peer connected on AUTH(57209): peer_ip=%s gen=%llu",
+               peer_ip, (unsigned long long)gen);
+    if (cb) {
+        cb(cb_user, peer_ip);
     }
 }
 
@@ -2280,6 +2482,23 @@ static void on_mux_channel_close(void *user, int32_t port, uint32_t channel_id) 
     iccoa_session_t *s = (iccoa_session_t *)user;
     if (!s) return;
     ICCOA_LOGI(TAG, "Logical channel closed: port=%d (ch=%u)", (int)port, (unsigned)channel_id);
+    /* In WIFI_DIRECT pre-AUTH (e.g. QUICK -> NEED_NORMAL), AUTH(57209) closes while listener stays up.
+     * Clear peer_connected & acc_auth so standby/reconnect stays clean until NORMAL arrives. */
+    if (port == ICCOA_PORT_AUTH && s->bus &&
+        iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT &&
+        iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_CONTROL) == 0u) {
+        sess_lock(&s->lock);
+        if (!s->has_session_key) {
+            s->peer_connected       = false;
+            s->stats.peer_connected = false;
+            s->acc_auth.len         = 0u;
+            if (s->state == ICCOA_SESS_MUX_READY) {
+                s->state       = ICCOA_SESS_IDLE;
+                s->stats.state = ICCOA_SESS_IDLE;
+            }
+        }
+        sess_unlock(&s->lock);
+    }
 }
 
 static void on_mux_channel_data(void *user, int32_t port, uint32_t channel_id,
@@ -2339,13 +2558,14 @@ static void on_mux_disconnect(void *user, int reason_err) {
     iccoa_session_t *s = (iccoa_session_t *)user;
     if (!s) return;
     if (reason_err == ICCOA_ERR_USB_UNPLUGGED) {
-        ICCOA_LOGI(TAG, "Mux transport disconnected (reason=%s)", iccoa_err_str(reason_err));
+        ICCOA_LOGI(TAG, "Transport bus disconnected (reason=%s)", iccoa_err_str(reason_err));
     } else {
-        ICCOA_LOGW(TAG, "Mux transport disconnected (reason=%s)", iccoa_err_str(reason_err));
+        ICCOA_LOGW(TAG, "Transport bus disconnected (reason=%s)", iccoa_err_str(reason_err));
     }
+    bool is_usb = (iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_USB_AOA);
     sess_lock(&s->lock);
     s->stats.last_disconnect_reason = reason_err;
-    if (reason_err == ICCOA_ERR_PROTO) {
+    if (reason_err == ICCOA_ERR_PROTO && is_usb) {
         s->stats.need_usb_soft_reset = true;
     }
     s->alive       = false;
@@ -2487,9 +2707,8 @@ void iccoa_session_on_vehicle_status(iccoa_session_t *sess, const iccoa_vehicle_
         sess->last_cluster_act_try_ms = 0u;
     }
 
-    /* 3. Real CarPlay interlock yield & automatic recovery (P1-3 FIX) */
-    bool cp_active = (st->carplay_active != 0) ||
-                     (sess->vehicle != NULL && iccoa_vehicle_is_carplay_active(sess->vehicle));
+    /* 3. Real CarPlay / HiCar symmetric interlock yield & automatic recovery (P1-3 + v2.0 FIX) */
+    bool cp_active = (st->carplay_active != 0) || sess_external_should_yield(sess, NULL);
     if (cp_active) {
         if (!sess->carplay_yielded) {
             sess_enter_carplay_yield(sess);
@@ -2506,6 +2725,21 @@ void iccoa_session_on_vehicle_status(iccoa_session_t *sess, const iccoa_vehicle_
 void iccoa_session_on_view_rect(iccoa_session_t *sess, int view_state, int x, int y, int w, int h) {
     (void)x; (void)y;
     if (!sess) return;
+    /* v2.0.3 P0 FIX (#256): In standby before real video projection is claimed, ONLY record
+     * valid canvas dimensions; never arm 800ms debounce, flip view_occluded, spam logs,
+     * or invoke sess_sync_foreground() (prevents stealing BT audio conn=21 -> conn=167!). */
+    sess_lock(&sess->lock);
+    bool claimed = sess->video_claimed;
+    if (!claimed) {
+        if (view_state != ICCOA_VIEW_HIDDEN_OCCLUDED && w >= 200 && h >= 120) {
+            sess->canvas_w = w;
+            sess->canvas_h = h;
+        }
+        sess_unlock(&sess->lock);
+        return;
+    }
+    sess_unlock(&sess->lock);
+
     uint64_t now_ms = iccoa_monotonic_ms();
     if (view_state == ICCOA_VIEW_HIDDEN_OCCLUDED) {
         /* P0-1 FIX (4s cold-start window switch grace period):
@@ -2620,11 +2854,11 @@ void iccoa_session_on_key_event(iccoa_session_t *sess, int action, int keycode, 
 }
 
 /* ============================================================================
- * 15. Lifecycle, Event Poll, Tick & Clean Disconnect
+ * 15. Lifecycle, Event Poll, Tick, Hot-Switch & Clean Disconnect
  * ============================================================================ */
 
-iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
-                                      const iccoa_session_options_t *opts) {
+static iccoa_session_t *sess_alloc_common(const iccoa_session_options_t *opts,
+                                          iccoa_xport_mode_t mode) {
     if (!opts || !opts->crypto) {
         return NULL;
     }
@@ -2648,7 +2882,10 @@ iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
     s->audio                = opts->audio;
     s->vehicle              = opts->vehicle;
     s->cluster_shm          = opts->cluster_shm;
+    s->wifi_ap              = opts->wifi_ap;
     s->probed_vid           = opts->probed_vid;
+    s->on_peer_connected    = opts->on_peer_connected;
+    s->peer_cb_user         = opts->peer_cb_user;
     s->disable_bridge_flags = opts->disable_bridge_flags;
     s->heartbeat_ms           = (opts->heartbeat_ms > 0) ? opts->heartbeat_ms : ICCOA_HEARTBEAT_INTERVAL_MS;
     s->view_grace_ms          = (opts->view_grace_ms > 0u) ? opts->view_grace_ms : ICCOA_VIEW_COLD_GRACE_MS;
@@ -2656,15 +2893,25 @@ iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
     s->rtsp_activate_delay_ms = opts->rtsp_activate_delay_ms;
     s->wfd_disable_audio      = opts->wfd_disable_audio;
     s->wfd_omit_car_mode      = opts->wfd_omit_car_mode;
+    s->wfd_force_tcp_rtp      = opts->wfd_force_tcp_rtp;
+    s->wifi_prefer_rtp_tcp    = opts->wifi_prefer_rtp_tcp;
+    s->wifi_freq_mhz          = opts->wifi_freq_mhz;
     s->wfd_profile_stage      = opts->wfd_profile_stage;
-    s->foreground            = true;
-    s->stats.foreground      = true;
-    s->alive                 = true;
-    s->last_night_mode       = -1;
-    s->last_active_conn      = -1;
-    s->last_active_ent_conn  = -1;
-    s->canvas_w              = ICCOA_CENTER_WIN_W;
-    s->canvas_h              = ICCOA_CENTER_WIN_H;
+    /* Wired USB AOA strictly uses RTP/AVP/TCP (100% zero regression);
+     * Wireless WIFI_DIRECT uses RTP/AVP/TCP on 2.4GHz (wifi_prefer_rtp_tcp=true, zero video loss)
+     * and RTP/AVP/UDP on 5GHz (wifi_prefer_rtp_tcp=false, automatic RTSP 461 TCP fallback). */
+    s->rtsp_use_udp_rtp       = (mode == ICCOA_XPORT_WIFI_DIRECT) &&
+                                !opts->wfd_force_tcp_rtp &&
+                                !opts->wifi_prefer_rtp_tcp;
+    s->foreground             = true;
+    s->stats.foreground       = true;
+    s->stats.xport_mode       = mode;
+    s->alive                  = true;
+    s->last_night_mode        = -1;
+    s->last_active_conn       = -1;
+    s->last_active_ent_conn   = -1;
+    s->canvas_w               = ICCOA_CENTER_WIN_W;
+    s->canvas_h               = ICCOA_CENTER_WIN_H;
 
     snprintf(s->flag_native59_path, sizeof(s->flag_native59_path), "%s",
              opts->flag_native59_path ? opts->flag_native59_path : ICCOA_FLAG_NATIVE59_ENABLE);
@@ -2722,6 +2969,9 @@ iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
         free(s);
         return NULL;
     }
+    if (opts->pin_override && opts->pin_override[0] != '\0') {
+        iccoa_auth_session_set_pin(&s->auth, opts->pin_override);
+    }
 
     iccoa_mpegts_config_t ts_cfg;
     memset(&ts_cfg, 0, sizeof(ts_cfg));
@@ -2734,71 +2984,134 @@ iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
     ts_cfg.idle_flush_ms       = ICCOA_MPEGTS_DEFAULT_IDLE_MS;
     (void)iccoa_mpegts_init(&s->mpegts, &ts_cfg);
 
-    iccoa_mux_callbacks_t mux_cbs;
-    memset(&mux_cbs, 0, sizeof(mux_cbs));
-    mux_cbs.on_channel_open     = on_mux_channel_open;
-    mux_cbs.on_channel_deferred = on_mux_channel_deferred;
-    mux_cbs.on_channel_close    = on_mux_channel_close;
-    mux_cbs.on_channel_data     = on_mux_channel_data;
-    mux_cbs.on_disconnect       = on_mux_disconnect;
-    mux_cbs.user                = s;
-
-    uint32_t idle_ms = (opts->usb_idle_timeout_ms > 0) ? opts->usb_idle_timeout_ms : ICCOA_USB_IDLE_TIMEOUT_MS;
-    s->mux = iccoa_mux_create(transport, &mux_cbs, idle_ms);
-    if (!s->mux) {
-        free(s->rx_dec_buf);
-        sess_lock_destroy(&s->lock);
-        free(s);
-        return NULL;
-    }
-    iccoa_mux_set_auth_gate(s->mux, true);
-
     uint64_t now = iccoa_monotonic_ms();
     s->last_hb_tx_ms     = now;
     s->last_sensor_tx_ms = now;
     return s;
 }
 
-void iccoa_session_disconnect(iccoa_session_t *sess) {
+static void sess_fill_bus_callbacks(iccoa_session_t *s, iccoa_chan_bus_callbacks_t *cbs) {
+    memset(cbs, 0, sizeof(*cbs));
+    cbs->on_channel_open     = on_mux_channel_open;
+    cbs->on_channel_deferred = on_mux_channel_deferred;
+    cbs->on_channel_close    = on_mux_channel_close;
+    cbs->on_channel_data     = on_mux_channel_data;
+    cbs->on_disconnect       = on_mux_disconnect;
+    cbs->on_peer_connected   = on_bus_peer_connected;
+    cbs->user                = s;
+}
+
+iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
+                                      const iccoa_session_options_t *opts) {
+    iccoa_session_t *s = sess_alloc_common(opts, ICCOA_XPORT_USB_AOA);
+    if (!s) return NULL;
+
+    iccoa_chan_bus_callbacks_t bus_cbs;
+    sess_fill_bus_callbacks(s, &bus_cbs);
+
+    uint32_t idle_ms = (opts->usb_idle_timeout_ms > 0) ? opts->usb_idle_timeout_ms : ICCOA_USB_IDLE_TIMEOUT_MS;
+    s->bus = iccoa_chan_bus_create_usb(transport, &bus_cbs, idle_ms);
+    if (!s->bus) {
+        free(s->rx_dec_buf);
+        sess_lock_destroy(&s->lock);
+        free(s);
+        return NULL;
+    }
+    iccoa_chan_bus_set_auth_gate(s->bus, true);
+    return s;
+}
+
+iccoa_session_t *iccoa_session_create_wifi(const iccoa_chan_bus_wifi_cfg_t *wifi_cfg,
+                                           const iccoa_session_options_t *opts) {
+    iccoa_session_t *s = sess_alloc_common(opts, ICCOA_XPORT_WIFI_DIRECT);
+    if (!s) return NULL;
+
+    iccoa_chan_bus_callbacks_t bus_cbs;
+    sess_fill_bus_callbacks(s, &bus_cbs);
+
+    uint32_t idle_ms = (opts->usb_idle_timeout_ms > 0) ? opts->usb_idle_timeout_ms : ICCOA_USB_IDLE_TIMEOUT_MS;
+    s->bus = iccoa_chan_bus_create_wifi(wifi_cfg, &bus_cbs, idle_ms);
+    if (!s->bus) {
+        free(s->rx_dec_buf);
+        sess_lock_destroy(&s->lock);
+        free(s);
+        return NULL;
+    }
+    iccoa_chan_bus_set_auth_gate(s->bus, true);
+    return s;
+}
+
+void iccoa_session_set_pin(iccoa_session_t *sess, const char *pin) {
     if (!sess) return;
+    sess_lock(&sess->lock);
+    iccoa_auth_session_set_pin(&sess->auth, pin);
+    sess_unlock(&sess->lock);
+}
 
-    if (sess->state != ICCOA_SESS_CLOSED && sess->state != ICCOA_SESS_DISCONNECTING) {
-        sess->state       = ICCOA_SESS_DISCONNECTING;
-        sess->stats.state = sess->state;
+void iccoa_session_set_pin_override(iccoa_session_t *sess, const char *pin) {
+    iccoa_session_set_pin(sess, pin);
+}
 
-        /* 1. Send RTSP TEARDOWN if RTSP was active and peer didn't already close */
-        if (!sess->disconnected_by_peer &&
-            iccoa_mux_get_channel_for_port(sess->mux, ICCOA_PORT_RTSP) != 0u &&
-            (sess->rtsp_m6_sent || sess->rtsp_playing)) {
-            uint32_t cseq = ++sess->rtsp_cseq;
-            char td[512];
-            if (sess->rtsp_session_id[0] != '\0') {
-                snprintf(td, sizeof(td),
-                         "TEARDOWN %s RTSP/1.0\r\nCSeq: %u\r\nSession: %s\r\n\r\n",
-                         sess->rtsp_pres_url, (unsigned)cseq, sess->rtsp_session_id);
-            } else {
-                snprintf(td, sizeof(td),
-                         "TEARDOWN %s RTSP/1.0\r\nCSeq: %u\r\n\r\n",
-                         sess->rtsp_pres_url, (unsigned)cseq);
-            }
-            (void)rtsp_send_text(sess, td);
+void iccoa_session_set_wifi_prefer_rtp_tcp(iccoa_session_t *sess, bool prefer_tcp) {
+    if (!sess) return;
+    sess_lock(&sess->lock);
+    sess->wifi_prefer_rtp_tcp = prefer_tcp;
+    if (!sess->rtsp_m3_done && !sess->rtsp_m6_sent && !sess->rtsp_playing &&
+        sess->bus && iccoa_chan_bus_get_mode(sess->bus) == ICCOA_XPORT_WIFI_DIRECT) {
+        sess->rtsp_use_udp_rtp = !sess->wfd_force_tcp_rtp && !sess->wifi_prefer_rtp_tcp;
+    }
+    sess_unlock(&sess->lock);
+}
+
+void iccoa_session_set_wifi_freq_mhz(iccoa_session_t *sess, uint32_t freq_mhz) {
+    if (!sess) return;
+    sess_lock(&sess->lock);
+    sess->wifi_freq_mhz = freq_mhz;
+    sess_unlock(&sess->lock);
+}
+
+static void sess_send_teardown_and_disconnect(iccoa_session_t *sess) {
+    if (!sess || !sess->bus) return;
+    if (sess->state == ICCOA_SESS_CLOSED || sess->state == ICCOA_SESS_DISCONNECTING) {
+        return;
+    }
+    sess->state       = ICCOA_SESS_DISCONNECTING;
+    sess->stats.state = sess->state;
+
+    /* 1. Send RTSP TEARDOWN if RTSP was active and peer didn't already close */
+    if (!sess->disconnected_by_peer &&
+        iccoa_chan_bus_get_channel_for_port(sess->bus, ICCOA_PORT_RTSP) != 0u &&
+        (sess->rtsp_m6_sent || sess->rtsp_playing)) {
+        uint32_t cseq = ++sess->rtsp_cseq;
+        char td[512];
+        if (sess->rtsp_session_id[0] != '\0') {
+            snprintf(td, sizeof(td),
+                     "TEARDOWN %s RTSP/1.0\r\nCSeq: %u\r\nSession: %s\r\n\r\n",
+                     sess->rtsp_pres_url, (unsigned)cseq, sess->rtsp_session_id);
+        } else {
+            snprintf(td, sizeof(td),
+                     "TEARDOWN %s RTSP/1.0\r\nCSeq: %u\r\n\r\n",
+                     sess->rtsp_pres_url, (unsigned)cseq);
         }
-
-        /* 2. Send CONTROL Disconnect(23) (empty 0B body, SEND_SYNC) if authenticated */
-        if (!sess->disconnected_by_peer && !sess->ctrl_disconnect_sent && sess->has_session_key &&
-            iccoa_mux_get_channel_for_port(sess->mux, ICCOA_PORT_CONTROL) != 0u) {
-            (void)sess_send_ucar_encrypted(sess, ICCOA_PORT_CONTROL,
-                                           ICCOA_CAT_CONTROL, ICCOA_CTRL_DISCONNECT,
-                                           ICCOA_FMT_PB3, ICCOA_MSG_SEND_SYNC,
-                                           0u, NULL, 0u);
-            sess->ctrl_disconnect_sent = true;
-        }
+        (void)rtsp_send_text(sess, td);
     }
 
-    /* 3. Stop MIC3, release audio focus, restore OEM BT HFP, clear HUD (only if owned by ICCOA), clear bridge flags & NVDEC */
-    sess->call_signal_active = false;
+    /* 2. Send CONTROL Disconnect(23) (empty 0B body, SEND_SYNC) if authenticated */
+    if (!sess->disconnected_by_peer && !sess->ctrl_disconnect_sent && sess->has_session_key &&
+        iccoa_chan_bus_get_channel_for_port(sess->bus, ICCOA_PORT_CONTROL) != 0u) {
+        (void)sess_send_ucar_encrypted(sess, ICCOA_PORT_CONTROL,
+                                       ICCOA_CAT_CONTROL, ICCOA_CTRL_DISCONNECT,
+                                       ICCOA_FMT_PB3, ICCOA_MSG_SEND_SYNC,
+                                       0u, NULL, 0u);
+        sess->ctrl_disconnect_sent = true;
+    }
+}
+
+static void sess_release_local_subsystems(iccoa_session_t *sess) {
+    if (!sess) return;
+    sess->call_signal_active        = false;
     sess->deferred_bg_focus_release = false;
-    sess->stats.phone_call_active = false;
+    sess->stats.phone_call_active   = false;
     if (sess->audio) {
         iccoa_audio_mic_stop(sess->audio);
         iccoa_audio_set_call_session_active(sess->audio, false);
@@ -2822,16 +3135,205 @@ void iccoa_session_disconnect(iccoa_session_t *sess) {
         }
     }
     sess_deactivate_video_flags(sess, false /* remove all bridge flags on session disconnect */);
+}
+
+void iccoa_session_disconnect(iccoa_session_t *sess) {
+    if (!sess) return;
+
+    sess_send_teardown_and_disconnect(sess);
+    sess_release_local_subsystems(sess);
 
     sess->alive       = false;
     sess->state       = ICCOA_SESS_CLOSED;
     sess->stats.state = sess->state;
 }
 
+void iccoa_session_graceful_flush_disconnect(iccoa_session_t *sess, uint32_t flush_ms) {
+    if (!sess) return;
+    bool had_active_peer = sess->peer_connected || sess->has_session_key ||
+                           sess->rtsp_m6_sent || sess->rtsp_playing;
+    sess_send_teardown_and_disconnect(sess);
+
+    if (had_active_peer && sess->bus) {
+        uint32_t wait_ms = (flush_ms > 0u) ? flush_ms : ICCOA_CHAN_BUS_SWITCH_FLUSH_MS;
+        uint64_t t_end   = iccoa_monotonic_ms() + (uint64_t)wait_ms;
+        while (iccoa_monotonic_ms() < t_end) {
+            uint64_t now = iccoa_monotonic_ms();
+            uint32_t rem = (t_end > now) ? (uint32_t)(t_end - now) : 0u;
+            uint32_t slice = (rem > 5u) ? 5u : rem;
+            if (slice == 0u) break;
+            int prc = iccoa_chan_bus_poll_once(sess->bus, slice);
+            if (prc < 0) {
+                iccoa_sleep_ms(slice);
+            }
+        }
+    }
+    iccoa_session_disconnect(sess);
+}
+
+static void sess_pre_switch_cb(void *user, iccoa_xport_mode_t old_mode, iccoa_xport_mode_t new_mode) {
+    iccoa_session_t *s = (iccoa_session_t *)user;
+    if (!s) return;
+    ICCOA_LOGI(TAG, "Graceful transport switch %d -> %d: sending RTSP TEARDOWN + CONTROL Disconnect(23)",
+               (int)old_mode, (int)new_mode);
+    sess_send_teardown_and_disconnect(s);
+}
+
+static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t mode) {
+    if (!sess) return;
+    sess_lock(&sess->lock);
+    sess->has_session_key            = false;
+    memset(sess->session_key, 0, sizeof(sess->session_key));
+    sess->tx_seq                     = 0u;
+    sess->detected_brand_id          = 0u;
+    sess->disconnected_by_peer       = false;
+    sess->ctrl_disconnect_sent       = false;
+    sess->requested_auth_rtp         = false;
+    sess->peer_connected             = false;
+    sess->peer_ip[0]                 = '\0';
+    sess->acc_auth.len               = 0u;
+    sess->acc_ctrl.len               = 0u;
+    sess->acc_media.len              = 0u;
+    sess->acc_sensor.len             = 0u;
+    sess->rtsp_len                   = 0u;
+    sess->rtsp_buf[0]                = '\0';
+    sess->rtsp_cseq                  = 0u;
+    sess->rtsp_m2_cseq               = 0u;
+    sess->rtsp_m6_cseq               = 0u;
+    sess->rtsp_m7_cseq               = 0u;
+    memset(sess->rtsp_idr_cseqs, 0, sizeof(sess->rtsp_idr_cseqs));
+    sess->rtsp_idr_cseq_idx          = 0u;
+    sess->rtsp_session_id[0]         = '\0';
+    sess->rtsp_pres_url_from_peer    = false;
+    snprintf(sess->rtsp_pres_url, sizeof(sess->rtsp_pres_url), "rtsp://127.0.0.1/wfd1.0/streamid=0");
+    sess->rtsp_m1_done               = false;
+    sess->rtsp_m2_done               = false;
+    sess->rtsp_m3_done               = false;
+    sess->rtsp_m4_done               = false;
+    sess->rtsp_m6_sent               = false;
+    sess->rtsp_playing               = false;
+    sess->rtsp_m6_tcp_fallback_tried = false;
+    sess->rtsp_m6_udp_fallback_tried = false;
+    sess->rtsp_use_udp_rtp           = (mode == ICCOA_XPORT_WIFI_DIRECT) &&
+                                       !sess->wfd_force_tcp_rtp &&
+                                       !sess->wifi_prefer_rtp_tcp;
+    sess->deferred_arm_pending       = false;
+    sess->deferred_armed             = false;
+    sess->deferred_ready_ms          = 0u;
+    sess->first_video_rx_ms          = 0u;
+    sess->initial_idr_sent           = false;
+    sess->last_idr_req_ms            = 0u;
+    sess->phone_in_bg                = false;
+    sess->l2_reconnecting            = false;
+    sess->last_cluster_act_try_ms    = 0u;
+    sess->music_playing              = false;
+    sess->has_seen_music_paused      = false;
+    sess->music_resumed_from_pause   = false;
+    sess->wd_state                   = SESS_WD_IDLE;
+    sess->wd_silence_since_ms        = 0u;
+    sess->wd_silence_start_aac_rx    = 0u;
+    sess->wd_silence_start_music_in  = 0u;
+    sess->wd_l1_pause_ms             = 0u;
+    sess->wd_l1_play_ms              = 0u;
+    sess->wd_l1_observe_since_ms     = 0u;
+    sess->wd_l2_flush_start_ms       = 0u;
+    sess->video_claimed              = false;
+    sess->video_armed_ms             = 0u;
+    sess->ever_saw_visible_rect      = false;
+    sess->view_hide_pending          = false;
+    sess->view_hide_pending_ms       = 0u;
+    sess->last_media_dec_err_log_ms  = 0u;
+    sess->carplay_yielded            = false;
+    sess->was_streaming_before_yield = false;
+    sess->foreground                 = true;
+    sess->view_occluded              = false;
+    sess->bg_focus_released          = false;
+    sess->deferred_bg_focus_release  = false;
+    sess->call_signal_active         = false;
+    sess->pending_post_call_reacquire = false;
+    sess->last_video_hb_ms           = 0u;
+    sess->touch_down                 = false;
+    sess->touch_dual                 = false;
+    memset(sess->audio_meta, 0, sizeof(sess->audio_meta));
+    sess->state                      = ICCOA_SESS_IDLE;
+    sess->alive                      = true;
+    sess->stats.state                = ICCOA_SESS_IDLE;
+    sess->stats.auth_confirmed       = false;
+    sess->stats.was_quick_reconnect  = false;
+    sess->stats.negotiated_work_modes = 0;
+    sess->stats.rtsp_playing         = false;
+    sess->stats.rtsp_m6_ok           = false;
+    sess->stats.rtsp_m6_403          = false;
+    sess->stats.video_active         = false;
+    sess->stats.foreground           = true;
+    sess->stats.view_occluded        = false;
+    sess->stats.view_hide_pending    = false;
+    sess->stats.carplay_yielded      = false;
+    sess->stats.phone_call_active    = false;
+    sess->stats.pending_post_call_reacquire = false;
+    sess->stats.mic_active           = false;
+    sess->stats.clean_disconnect     = false;
+    sess->stats.last_disconnect_reason = 0;
+    sess->stats.need_usb_soft_reset  = false;
+    sess->stats.music_playing        = false;
+    sess->stats.detected_brand_id    = 0u;
+    sess->stats.rtsp_udp_negotiated  = false;
+    sess->stats.peer_connected       = false;
+    sess->stats.peer_ip[0]           = '\0';
+    sess->stats.xport_mode           = mode;
+    sess_unlock(&sess->lock);
+
+    iccoa_auth_session_reset(&sess->auth);
+    iccoa_crypto_gcm_cache_clear();
+    iccoa_mpegts_reset(&sess->mpegts);
+    if (sess->bus) {
+        iccoa_chan_bus_set_auth_gate(sess->bus, true);
+    }
+    if (sess->audio) {
+        iccoa_audio_reset_primary_route(sess->audio);
+        iccoa_audio_silence_telemetry_t init_tel;
+        iccoa_audio_get_silence_telemetry(sess->audio, &init_tel);
+        sess->wd_last_non_zero_frames = init_tel.music_non_zero_frames;
+    }
+    uint64_t now = iccoa_monotonic_ms();
+    sess->last_hb_tx_ms     = now;
+    sess->last_sensor_tx_ms = now;
+}
+
+void iccoa_session_reset_wifi_peer(iccoa_session_t *sess) {
+    if (!sess || !sess->bus) return;
+    if (iccoa_chan_bus_get_mode(sess->bus) != ICCOA_XPORT_WIFI_DIRECT) {
+        return;
+    }
+    sess_send_teardown_and_disconnect(sess);
+    sess_release_local_subsystems(sess);
+    iccoa_chan_bus_reset(sess->bus);
+    sess_reset_protocol_state(sess, ICCOA_XPORT_WIFI_DIRECT);
+}
+
+int iccoa_session_switch_transport(iccoa_session_t *sess,
+                                   iccoa_xport_mode_t new_mode,
+                                   const iccoa_transport_t *usb_transport,
+                                   const iccoa_chan_bus_wifi_cfg_t *wifi_cfg,
+                                   uint32_t flush_ms) {
+    if (!sess || !sess->bus) return ICCOA_ERR_INVAL;
+
+    int rc = iccoa_chan_bus_switch_mode(sess->bus, new_mode, usb_transport, wifi_cfg,
+                                        sess_pre_switch_cb, sess,
+                                        flush_ms > 0u ? flush_ms : ICCOA_CHAN_BUS_SWITCH_FLUSH_MS);
+    if (rc != ICCOA_OK) {
+        return rc;
+    }
+
+    sess_release_local_subsystems(sess);
+    sess_reset_protocol_state(sess, new_mode);
+    return ICCOA_OK;
+}
+
 void iccoa_session_destroy(iccoa_session_t *sess) {
     if (!sess) return;
     iccoa_session_disconnect(sess);
-    iccoa_mux_destroy(sess->mux);
+    iccoa_chan_bus_destroy(sess->bus);
     ucar_acc_free(&sess->acc_auth);
     ucar_acc_free(&sess->acc_ctrl);
     ucar_acc_free(&sess->acc_media);
@@ -2845,9 +3347,9 @@ void iccoa_session_destroy(iccoa_session_t *sess) {
 }
 
 int iccoa_session_poll_once(iccoa_session_t *sess, uint32_t timeout_ms) {
-    if (!sess || !sess->mux) return ICCOA_ERR_INVAL;
+    if (!sess || !sess->bus) return ICCOA_ERR_INVAL;
     if (!sess->alive) return ICCOA_ERR_IO;
-    int rc = iccoa_mux_poll_once(sess->mux, timeout_ms);
+    int rc = iccoa_chan_bus_poll_once(sess->bus, timeout_ms);
     if (rc < 0) {
         sess->alive = false;
     }
@@ -2858,7 +3360,7 @@ int iccoa_session_poll_once(iccoa_session_t *sess, uint32_t timeout_ms) {
  *   - Escape hatch: /tmp/iccoa_no_audio_watchdog skips completely.
  *   - L1 (4.5s silence): CONTROL CUSTOM_KEY_EVENT(12) MEDIA_PAUSE(127) -> 250ms -> MEDIA_PLAY(126).
  *   - L2 (+3.5s persistent peak==0 && playing==1): CONTROL DISCONNECT(23) -> 50ms TX flush ->
- *     sst.need_usb_soft_reset = true (main thread issues reset_device(), max 2 consecutive / >=60s cooldown;
+ *     sst.need_usb_soft_reset = true (USB_AOA only; main thread issues reset_device(), max 2 consecutive / >=60s cooldown;
  *     consecutive failure counter resets immediately whenever peak > 0 returns!). */
 static bool sess_no_audio_wd_disabled(iccoa_session_t *s, uint64_t now_ms, bool force_check) {
     if (!s || s->flag_no_audio_watchdog_path[0] == '\0') return false;
@@ -2873,18 +3375,22 @@ static bool sess_no_audio_wd_disabled(iccoa_session_t *s, uint64_t now_ms, bool 
 static void sess_tick_audio_silence_watchdog(iccoa_session_t *s, uint64_t now_ms) {
     if (!s || !s->audio) return;
 
-    /* Stage L2 TX flush completion: wait 50ms after CONTROL DISCONNECT(23) then request USB soft reset */
+    /* Stage L2 TX flush completion: wait 50ms after CONTROL DISCONNECT(23) then close session */
     if (s->wd_state == SESS_WD_L2_FLUSHING) {
         if (now_ms >= s->wd_l2_flush_start_ms &&
             (now_ms - s->wd_l2_flush_start_ms) >= (uint64_t)ICCOA_AUDIO_WD_L2_TX_FLUSH_MS) {
+            bool is_usb = (iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_USB_AOA);
             sess_lock(&s->lock);
-            s->stats.need_usb_soft_reset = true;
+            if (is_usb) {
+                s->stats.need_usb_soft_reset = true;
+            }
             s->state                     = ICCOA_SESS_CLOSED;
             s->stats.state               = s->state;
             s->alive                     = false;
             sess_unlock(&s->lock);
-            ICCOA_LOGW(TAG, "Audio silence watchdog L2: %ums TX flush done -> closing session for USB AOA soft reset",
-                       (unsigned)ICCOA_AUDIO_WD_L2_TX_FLUSH_MS);
+            ICCOA_LOGW(TAG, "Audio silence watchdog L2: %ums TX flush done -> closing session (%s)",
+                       (unsigned)ICCOA_AUDIO_WD_L2_TX_FLUSH_MS,
+                       is_usb ? "USB AOA soft reset" : "wireless reconnect");
         }
         return;
     }
@@ -2991,24 +3497,27 @@ static void sess_tick_audio_silence_watchdog(iccoa_session_t *s, uint64_t now_ms
                 s->wd_silence_since_ms = 0u;
                 return;
             }
-            /* Trigger L2: send CONTROL DISCONNECT(23) to force S26U stopAudioRecord() -> flush 50ms -> USB soft reset */
-            if (iccoa_mux_get_channel_for_port(s->mux, ICCOA_PORT_CONTROL) != 0u) {
+            /* Trigger L2: send CONTROL DISCONNECT(23) to force S26U stopAudioRecord() -> flush 50ms -> reset */
+            if (iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_CONTROL) != 0u) {
                 (void)sess_send_ucar_encrypted(s, ICCOA_PORT_CONTROL,
                                                ICCOA_CAT_CONTROL, ICCOA_CTRL_DISCONNECT,
                                                ICCOA_FMT_PB3, ICCOA_MSG_SEND_SYNC,
                                                0u, NULL, 0u);
                 s->ctrl_disconnect_sent = true;
             }
+            bool is_usb = (iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_USB_AOA);
             iccoa_audio_wd_record_l2(s->audio, now_ms);
             sess_lock(&s->lock);
             s->stats.audio_wd_l2_triggers++;
-            s->stats.need_usb_soft_reset = true;
+            if (is_usb) {
+                s->stats.need_usb_soft_reset = true;
+            }
             sess_unlock(&s->lock);
             s->l2_reconnecting       = true;
             s->wd_state              = SESS_WD_L2_FLUSHING;
             s->wd_l2_flush_start_ms  = now_ms;
             s->wd_silence_since_ms   = 0u;
-            ICCOA_LOGW(TAG, "Audio silence watchdog L2: sent CONTROL DISCONNECT(23) -> flushing %ums before USB AOA soft reset (attempt %u/%u)",
+            ICCOA_LOGW(TAG, "Audio silence watchdog L2: sent CONTROL DISCONNECT(23) -> flushing %ums (attempt %u/%u)",
                        (unsigned)ICCOA_AUDIO_WD_L2_TX_FLUSH_MS,
                        (unsigned)(tel.wd_l2_consecutive + 1u),
                        (unsigned)ICCOA_AUDIO_WD_L2_MAX_ATTEMPTS);
@@ -3080,8 +3589,8 @@ int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
         (now_ms - sess->deferred_ready_ms) >= (uint64_t)sess->rtsp_activate_delay_ms) {
         sess->deferred_arm_pending = false;
         sess->deferred_armed       = true;
-        iccoa_mux_set_control_ready(sess->mux, true);
-        int activated = iccoa_mux_activate_all_deferred(sess->mux);
+        iccoa_chan_bus_set_control_ready(sess->bus, true);
+        int activated = iccoa_chan_bus_activate_all_deferred(sess->bus);
         ICCOA_LOGI(TAG, "Settling delay %ums elapsed -> activated %d deferred channel(s) (stage=%d)",
                    (unsigned)sess->rtsp_activate_delay_ms, activated, sess->wfd_profile_stage);
     }
@@ -3089,13 +3598,17 @@ int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
     /* 1. 150ms MPEG-TS lost-tail AUD safety flush */
     (void)iccoa_mpegts_check_idle_flush(&sess->mpegts, now_ms);
 
-    /* 1b. v1.5 P1/P2: Debounced VIEW_RECT(0) expiry check under sess->lock
-     *     (native59 >=800ms -> Background & focus release; ARMv7 memory-order safe) */
+    /* 1b. v1.5 P1/P2 + v2.0.3 P0: Debounced VIEW_RECT(0) expiry check under sess->lock
+     *     (native59 >=800ms -> Background & focus release; strictly gated on video_claimed!) */
     bool view_hide_expired = false;
     sess_lock(&sess->lock);
-    if (sess->view_hide_pending && !sess->view_occluded &&
-        now_ms >= sess->view_hide_pending_ms &&
-        (now_ms - sess->view_hide_pending_ms) >= (uint64_t)sess->view_hide_debounce_ms) {
+    if (!sess->video_claimed) {
+        sess->view_hide_pending       = false;
+        sess->view_hide_pending_ms    = 0u;
+        sess->stats.view_hide_pending = false;
+    } else if (sess->view_hide_pending && !sess->view_occluded &&
+               now_ms >= sess->view_hide_pending_ms &&
+               (now_ms - sess->view_hide_pending_ms) >= (uint64_t)sess->view_hide_debounce_ms) {
         sess->view_hide_pending       = false;
         sess->view_hide_pending_ms    = 0u;
         sess->stats.view_hide_pending = false;
@@ -3122,8 +3635,8 @@ int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
         iccoa_nvdec_tick(sess->nvdec);
     }
 
-    /* 3. CarPlay interlock check, automatic recovery & /tmp/iccoa_video_active 1s heartbeat */
-    bool cp_now = (sess->vehicle != NULL) && iccoa_vehicle_is_carplay_active(sess->vehicle);
+    /* 3. Symmetric CarPlay / HiCar interlock check, automatic recovery & /tmp/iccoa_video_active 1s heartbeat */
+    bool cp_now = sess_external_should_yield(sess, NULL);
     if (cp_now) {
         if (!sess->carplay_yielded) {
             sess_enter_carplay_yield(sess);
@@ -3208,7 +3721,7 @@ int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
 
     /* 4. 2s encrypted CONTROL Heartbeat */
     if (sess->has_session_key &&
-        iccoa_mux_get_channel_for_port(sess->mux, ICCOA_PORT_CONTROL) != 0u &&
+        iccoa_chan_bus_get_channel_for_port(sess->bus, ICCOA_PORT_CONTROL) != 0u &&
         now_ms >= sess->last_hb_tx_ms &&
         (now_ms - sess->last_hb_tx_ms) >= (uint64_t)sess->heartbeat_ms) {
         iccoa_pb_heartbeat_t hb;
@@ -3249,10 +3762,10 @@ int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
         return ICCOA_OK;
     }
 
-    /* 6. 2.5s zombie AOA fast-reset & 12s USB AOA read idle watchdog */
-    int wrc = iccoa_mux_check_watchdog(sess->mux, now_ms);
+    /* 6. Transport watchdog (USB_AOA: 2.5s zombie + 12s idle; WIFI_DIRECT: active-peer 12s idle) */
+    int wrc = iccoa_chan_bus_check_watchdog(sess->bus, now_ms);
     if (wrc != ICCOA_OK) {
-        if (wrc == ICCOA_ERR_PROTO) {
+        if (wrc == ICCOA_ERR_PROTO && iccoa_chan_bus_get_mode(sess->bus) == ICCOA_XPORT_USB_AOA) {
             sess_lock(&sess->lock);
             sess->stats.need_usb_soft_reset = true;
             sess_unlock(&sess->lock);
@@ -3268,12 +3781,39 @@ bool iccoa_session_is_alive(const iccoa_session_t *sess) {
     return sess && sess->alive;
 }
 
+bool iccoa_session_has_peer(const iccoa_session_t *sess) {
+    if (!sess) return false;
+    iccoa_session_t *mut = (iccoa_session_t *)sess;
+    sess_lock(&mut->lock);
+    bool has = sess->peer_connected || sess->has_session_key ||
+               (sess->state >= ICCOA_SESS_MUX_READY && sess->state < ICCOA_SESS_DISCONNECTING);
+    sess_unlock(&mut->lock);
+    return has;
+}
+
+uint64_t iccoa_session_get_peer_gen(const iccoa_session_t *sess) {
+    if (!sess) return 0u;
+    iccoa_session_t *mut = (iccoa_session_t *)sess;
+    sess_lock(&mut->lock);
+    uint64_t gen = sess->peer_gen;
+    sess_unlock(&mut->lock);
+    return gen;
+}
+
 iccoa_session_state_t iccoa_session_get_state(const iccoa_session_t *sess) {
     return sess ? sess->state : ICCOA_SESS_CLOSED;
 }
 
+iccoa_xport_mode_t iccoa_session_get_xport_mode(const iccoa_session_t *sess) {
+    return (sess && sess->bus) ? iccoa_chan_bus_get_mode(sess->bus) : ICCOA_XPORT_NONE;
+}
+
 iccoa_mux_t *iccoa_session_get_mux(iccoa_session_t *sess) {
-    return sess ? sess->mux : NULL;
+    return (sess && sess->bus) ? iccoa_chan_bus_get_mux(sess->bus) : NULL;
+}
+
+iccoa_chan_bus_t *iccoa_session_get_bus(iccoa_session_t *sess) {
+    return sess ? sess->bus : NULL;
 }
 
 void iccoa_session_get_stats(iccoa_session_t *sess, iccoa_session_stats_t *out) {
@@ -3281,9 +3821,13 @@ void iccoa_session_get_stats(iccoa_session_t *sess, iccoa_session_stats_t *out) 
     sess_lock(&sess->lock);
     *out = sess->stats;
     out->state = sess->state;
+    out->peer_connected = sess->peer_connected;
+    snprintf(out->peer_ip, sizeof(out->peer_ip), "%s", sess->peer_ip);
     sess_unlock(&sess->lock);
-    if (sess->mux) {
-        iccoa_mux_get_stats(sess->mux, &out->mux);
+    if (sess->bus) {
+        iccoa_chan_bus_get_stats(sess->bus, &out->bus);
+        out->xport_mode = out->bus.mode;
+        out->mux        = out->bus.usb_mux;
     }
     iccoa_mpegts_get_stats(&sess->mpegts, &out->mpegts);
 }

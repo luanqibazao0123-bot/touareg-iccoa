@@ -40,6 +40,8 @@ final class CarlifeNativeHost {
     static final String VIRTUAL_DEVICE_ADDR = "VW_ICCOA_VIRTUAL_59";
     static final int SCRCPY_VIRTUAL_DEVICE_ID = 9001;
     static final String SCRCPY_VIRTUAL_DEVICE_ADDR = "VW_SCRCPY_VIRTUAL_59";
+    static final int HICAR_VIRTUAL_DEVICE_ID = 9003;
+    static final String HICAR_VIRTUAL_DEVICE_ADDR = "VW_HICAR_VIRTUAL_59";
 
     static final int CONNECTIONTYPE_USB = 1;
     static final int CONNECTIONMETHOD_CARLIFE = 32;
@@ -939,14 +941,18 @@ final class CarlifeNativeHost {
     }
 
     private static boolean isVirtualBridgeDeviceId(int devId) {
-        return devId == VIRTUAL_DEVICE_ID || devId == SCRCPY_VIRTUAL_DEVICE_ID;
+        return devId == VIRTUAL_DEVICE_ID
+            || devId == SCRCPY_VIRTUAL_DEVICE_ID
+            || devId == HICAR_VIRTUAL_DEVICE_ID;
     }
 
     private static boolean isVirtualBridgeDevice(Object devObj, int devId) {
         if (isVirtualBridgeDeviceId(devId)) return true;
         if (devObj != null) {
             String addr = getDeviceAddress(devObj);
-            if (VIRTUAL_DEVICE_ADDR.equals(addr) || SCRCPY_VIRTUAL_DEVICE_ADDR.equals(addr)) {
+            if (VIRTUAL_DEVICE_ADDR.equals(addr)
+                    || SCRCPY_VIRTUAL_DEVICE_ADDR.equals(addr)
+                    || HICAR_VIRTUAL_DEVICE_ADDR.equals(addr)) {
                 return true;
             }
         }

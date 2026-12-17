@@ -1054,6 +1054,7 @@ int iccoa_crypto_load_peers(iccoa_crypto_ctx_t *ctx) {
     }
     ctx->peer_count = count;
     ctx->last_peer_idx = (last_idx >= 0 && (uint32_t)last_idx < count) ? last_idx : -1;
+    ctx->peers_gen++;
     free(buf);
     return ICCOA_OK;
 }
@@ -1175,6 +1176,7 @@ int iccoa_crypto_save_peer(iccoa_crypto_ctx_t *ctx,
     }
     rec->last_seen_sec = (uint64_t)iccoa_time_sec();
     ctx->last_peer_idx = idx;
+    ctx->peers_gen++;
     return iccoa_crypto_save_peers(ctx);
 }
 
@@ -1198,7 +1200,52 @@ int iccoa_crypto_delete_peer(iccoa_crypto_ctx_t *ctx,
     } else if (ctx->last_peer_idx > idx) {
         ctx->last_peer_idx--;
     }
+    ctx->peers_gen++;
     return iccoa_crypto_save_peers(ctx);
+}
+
+size_t iccoa_crypto_list_peer_ids(const iccoa_crypto_ctx_t *ctx,
+                                  char out_ids[][64],
+                                  size_t max_ids) {
+    if (!ctx || !out_ids || max_ids == 0u) {
+        return 0u;
+    }
+    size_t limit = ICCOA_MIN(max_ids, (size_t)ICCOA_MAX_PEERS);
+    size_t written = 0u;
+    for (size_t i = 0u; i < ctx->peer_count && written < limit; i++) {
+        const iccoa_peer_record_t *rec = &ctx->peers[i];
+        if (rec->device_id_len == 0u) {
+            continue;
+        }
+        size_t copy_len = ICCOA_MIN(rec->device_id_len, 63u);
+        size_t actual_len = 0u;
+        while (actual_len < copy_len && rec->device_id[actual_len] != '\0') {
+            actual_len++;
+        }
+        if (actual_len == 0u) {
+            continue;
+        }
+        char cand[64];
+        memcpy(cand, rec->device_id, actual_len);
+        cand[actual_len] = '\0';
+
+        bool dup = false;
+        for (size_t j = 0u; j < written; j++) {
+            if (strcmp(out_ids[j], cand) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            memcpy(out_ids[written], cand, actual_len + 1u);
+            written++;
+        }
+    }
+    return written;
+}
+
+uint64_t iccoa_crypto_get_peers_gen(const iccoa_crypto_ctx_t *ctx) {
+    return ctx ? ctx->peers_gen : 0u;
 }
 
 /* ============================================================================

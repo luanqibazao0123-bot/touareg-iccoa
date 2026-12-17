@@ -312,7 +312,7 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
     public void run() {
         filter.refreshFlags();
         bigTileInteractiveCached = flagBigTileInteractive.exists();
-        ProbeLog.log("VWICCOABridge v1.9.2 started (Java=" + System.getProperty("java.version")
+        ProbeLog.log("VWICCOABridge v1.9.3 started (Java=" + System.getProperty("java.version")
             + " VM=" + System.getProperty("java.vm.name")
             + " defaultZone=(" + filter.getZoneX() + "," + filter.getZoneY() + ","
             + filter.getZoneW() + "x" + filter.getZoneH() + "))");
@@ -576,7 +576,7 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
         lastStateWriteMs = now;
         int mode = filter.evaluateMode(now);
         StringBuffer sb = new StringBuffer(1536);
-        sb.append("version=1.9.2\n");
+        sb.append("version=1.9.3\n");
         sb.append("bundle=VWICCOABridge\n");
         sb.append("stage=").append(stage).append('\n');
         sb.append("hooked=").append(hooked).append('\n');

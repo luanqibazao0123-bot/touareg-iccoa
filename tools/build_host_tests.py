@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """
-Build and run all 3 Windows native C11 test suites for touareg-iccoa:
-  1. test_crypto_pb    (CRC-16/ARC, UCar 20B + ACK, PB3 22 msgs, mbedTLS P-256/GCM/AUTH)
-  2. test_mpegts_audio (MPEG-TS PAT/PMT/PES len=0/AUD, FAAD2 2.11 4x ADTS, Dual-bus mixer, HUD)
-  3. test_e2e_s26u     (Full SM-S9480 S26U 3.2.00.38 E2E over memory AOA Bulk pipe + dynamic channels)
+Build and run all 7 Windows native C11 test suites + CLI smoke for touareg-iccoa v2.0:
+  1. test_crypto_pb     (CRC-16/ARC, UCar 20B + ACK, PB3 22 msgs, mbedTLS P-256/GCM/AUTH)
+  2. test_mpegts_audio  (MPEG-TS PAT/PMT/PES len=0/AUD, FAAD2 2.11 4x ADTS, Dual-bus mixer, HUD)
+  3. test_e2e_s26u      (Full SM-S9480 S26U 3.2.00.38 Wired E2E over memory AOA Bulk pipe)
+  4. test_cluster_shm   (Display 4 Cluster SHM V2 lock-free H.264 bypass & multi-brand detect)
+  5. test_ble_hci       (RTL8761B 0BDA:8771 EPATCH 0xFC20 + ICCOA 0xFCFB ADV + UnionShare GATT)
+  6. test_wifi_bus      (bcm0 SoftAP + PF RAM merger/30s keepalive + 7-port iccoa_chan_bus)
+  7. test_e2e_wireless  (Full Wireless S26U UDP/TCP RTSP + Dual-Mode 50ms Hot-Switch + Interlocks)
 
-Uses strict -std=c11 -Wall -Wextra -Werror on all project C sources.
+Uses strict -std=c11 -Wall -Wextra -Werror on all project C sources and tests.
 Auto-discovers zig cc (self-contained Clang + MinGW-UCRT on Windows) or system clang/gcc.
 """
 
@@ -140,6 +144,9 @@ def main():
         "iccoa_audio.c",
         "iccoa_vehicle.c",
         "iccoa_usb_aoa.c",
+        "iccoa_ble_hci.c",
+        "iccoa_wifi_ap.c",
+        "iccoa_chan_bus.c",
         "iccoa_cluster_shm.c",
         "iccoa_session.c",
         "main.c",
@@ -159,8 +166,16 @@ def main():
         cmd = strict_flags + ["-c", sp, "-o", op]
         jobs.append((cmd, f"src/{fn}"))
 
-    # Test sources
-    test_names = ["test_crypto_pb", "test_mpegts_audio", "test_e2e_s26u", "test_cluster_shm"]
+    # Test sources (all 7 suites)
+    test_names = [
+        "test_crypto_pb",
+        "test_mpegts_audio",
+        "test_e2e_s26u",
+        "test_cluster_shm",
+        "test_ble_hci",
+        "test_wifi_bus",
+        "test_e2e_wireless",
+    ]
     test_objs = {}
     for tn in test_names:
         sp = os.path.join(TEST_DIR, tn + ".c")
@@ -199,6 +214,8 @@ def main():
             src_objs["iccoa_audio.c"],
             src_objs["iccoa_vehicle.c"],
             src_objs["iccoa_usb_aoa.c"],
+            src_objs["iccoa_wifi_ap.c"],
+            src_objs["iccoa_chan_bus.c"],
             src_objs["iccoa_cluster_shm.c"],
             src_objs["iccoa_session.c"],
         ] + mbed_objs + faad_objs),
@@ -212,6 +229,37 @@ def main():
             src_objs["iccoa_audio.c"],
             src_objs["iccoa_vehicle.c"],
             src_objs["iccoa_usb_aoa.c"],
+            src_objs["iccoa_wifi_ap.c"],
+            src_objs["iccoa_chan_bus.c"],
+            src_objs["iccoa_cluster_shm.c"],
+            src_objs["iccoa_session.c"],
+        ] + mbed_objs + faad_objs),
+        ("test_ble_hci", [
+            test_objs["test_ble_hci"],
+            src_objs["iccoa_aeabi.c"],
+            src_objs["iccoa_ble_hci.c"],
+        ]),
+        ("test_wifi_bus", [
+            test_objs["test_wifi_bus"],
+            src_objs["iccoa_aeabi.c"],
+            src_objs["iccoa_mpegts.c"],
+            src_objs["iccoa_usb_aoa.c"],
+            src_objs["iccoa_wifi_ap.c"],
+            src_objs["iccoa_chan_bus.c"],
+        ]),
+        ("test_e2e_wireless", [
+            test_objs["test_e2e_wireless"],
+            src_objs["iccoa_aeabi.c"],
+            src_objs["iccoa_crc_pb.c"],
+            src_objs["iccoa_crypto.c"],
+            src_objs["iccoa_mpegts.c"],
+            src_objs["iccoa_nvdec.c"],
+            src_objs["iccoa_audio.c"],
+            src_objs["iccoa_vehicle.c"],
+            src_objs["iccoa_usb_aoa.c"],
+            src_objs["iccoa_ble_hci.c"],
+            src_objs["iccoa_wifi_ap.c"],
+            src_objs["iccoa_chan_bus.c"],
             src_objs["iccoa_cluster_shm.c"],
             src_objs["iccoa_session.c"],
         ] + mbed_objs + faad_objs),
@@ -225,6 +273,9 @@ def main():
             src_objs["iccoa_audio.c"],
             src_objs["iccoa_vehicle.c"],
             src_objs["iccoa_usb_aoa.c"],
+            src_objs["iccoa_ble_hci.c"],
+            src_objs["iccoa_wifi_ap.c"],
+            src_objs["iccoa_chan_bus.c"],
             src_objs["iccoa_cluster_shm.c"],
             src_objs["iccoa_session.c"],
         ] + mbed_objs + faad_objs),
@@ -237,14 +288,20 @@ def main():
         subprocess.check_call(cc_cmd + ["-O2", "-o", exe] + objs + win_libs, cwd=ROOT)
         exes.append((name, exe))
 
-    print(f"[HOST BUILD OK] Built all 4 tests + host CLI smoke binary in {time.time() - t0:.2f}s\n")
+    print(f"[HOST BUILD OK] Built all 7 tests + host CLI smoke binary in {time.time() - t0:.2f}s\n")
 
     for name, exe in exes:
         print("=" * 68, flush=True)
         if name == "touareg_iccoacd_host":
             print(f"[CLI SMOKE] {name} --version", flush=True)
             print("=" * 68, flush=True)
-            p = subprocess.run([exe, "--version"], cwd=ROOT)
+            p = subprocess.run([exe, "--version"], cwd=ROOT, capture_output=True, text=True)
+            print(p.stdout, end="", flush=True)
+            if p.stderr:
+                print(p.stderr, end="", file=sys.stderr, flush=True)
+            if p.returncode == 0 and "v2.0.8" not in p.stdout:
+                print("\n[FAIL] --version output missing 'v2.0.8'", file=sys.stderr, flush=True)
+                return 1
         else:
             print(f"[RUN SUITE] {name}", flush=True)
             print("=" * 68, flush=True)
@@ -255,7 +312,7 @@ def main():
         print(flush=True)
 
     print("=" * 68)
-    print("ALL 4 WINDOWS HOST C11 TEST SUITES + CLI SMOKE PASSED 100%!")
+    print("ALL 7 WINDOWS HOST C11 TEST SUITES + CLI SMOKE PASSED 100%!")
     print("=" * 68)
     return 0
 

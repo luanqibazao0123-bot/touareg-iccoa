@@ -20,6 +20,8 @@
 #include "iccoa_audio.h"
 #include "iccoa_vehicle.h"
 #include "iccoa_usb_aoa.h"
+#include "iccoa_wifi_ap.h"
+#include "iccoa_chan_bus.h"
 #include "iccoa_cluster_shm.h"
 
 #ifdef __cplusplus
@@ -51,8 +53,10 @@ extern "C" {
  * brief <800ms occlusions NEVER cause 600~780ms audio focus release/reacquire storms! */
 #define ICCOA_VIEW_HIDE_DEBOUNCE_MS    800u
 
-/* v1.5 P0-3 FIX: RTSP M13 SET_PARAMETER wfd_idr_request minimum rate-limit interval */
-#define ICCOA_RTSP_IDR_MIN_INTERVAL_MS 1000u
+/* v1.5 P0-3 / v2.0.8: RTSP M13 SET_PARAMETER wfd_idr_request minimum rate-limit interval:
+ *   - Wired, 5GHz Wireless, and 2.4GHz Wireless (RTP/AVP/TCP zero-loss): 1000ms */
+#define ICCOA_RTSP_IDR_MIN_INTERVAL_MS     1000u
+#define ICCOA_RTSP_IDR_MIN_INTERVAL_24G_MS 1000u
 
 /* v1.7 Cluster SHM IDR request file poll cadence (100-200ms) */
 #define ICCOA_CLUSTER_IDR_POLL_MS      150u
@@ -67,6 +71,8 @@ typedef enum iccoa_session_state {
     ICCOA_SESS_CLOSED         = 6
 } iccoa_session_state_t;
 
+typedef void (*iccoa_session_peer_cb_t)(void *user, const char *peer_ip);
+
 typedef struct iccoa_session_options {
     const iccoa_config_t *cfg;
     iccoa_crypto_ctx_t   *crypto;      /* required (initialized & identity loaded) */
@@ -74,7 +80,9 @@ typedef struct iccoa_session_options {
     iccoa_audio_t        *audio;       /* optional (NULL = no audio) */
     iccoa_vehicle_t      *vehicle;     /* optional (NULL = no vehicle/HUD) */
     iccoa_cluster_shm_t  *cluster_shm; /* optional (NULL = no Display 4 SHM V2 bypass) */
+    iccoa_wifi_ap_t      *wifi_ap;     /* optional (v2.0: symmetric HiCar/CarPlay/owner interlock) */
     uint16_t              probed_vid;  /* optional pre-AOA USB VID for brand detection fallback */
+    const char           *pin_override;/* optional PIN override (e.g. BLE wireless pairing PIN) */
 
     /* Optional overrides for host unit tests (NULL -> production /tmp paths) */
     const char           *flag_native59_path;
@@ -94,7 +102,14 @@ typedef struct iccoa_session_options {
     uint32_t              rtsp_activate_delay_ms; /* 0 -> immediate (compat/override); main.c defaults to 800ms */
     bool                  wfd_disable_audio;      /* true -> M3 replies "wfd_audio_codecs: none" */
     bool                  wfd_omit_car_mode;      /* true -> M3 omits wfd_car_display_mode & advertises CEA[5] 1280x720p30 only */
+    bool                  wfd_force_tcp_rtp;      /* v2.0 wireless: false=prefer RTP/AVP/UDP w/ TCP compat, true=force RTP/AVP/TCP */
+    bool                  wifi_prefer_rtp_tcp;    /* v2.0.8: true on 2.4GHz (<5000MHz, zero-loss TCP), false on 5GHz (UDP w/ 461 TCP fallback) */
+    uint32_t              wifi_freq_mhz;          /* v2.0.8: active SoftAP center freq in MHz (2.4GHz <5000 -> TCP RTP, 1000ms IDR cooldown) */
     int                   wfd_profile_stage;      /* adaptive profile stage label (0/1/2) for diagnostics */
+
+    /* v2.0 wireless peer accept notification (fired when phone connects AUTH 57209) */
+    iccoa_session_peer_cb_t on_peer_connected;
+    void                   *peer_cb_user;
 } iccoa_session_options_t;
 
 typedef iccoa_session_options_t iccoa_session_config_t;
@@ -153,8 +168,15 @@ typedef struct iccoa_session_stats {
     uint64_t              cluster_idr_reqs;
     uint64_t              bg_suppressed_for_cluster;
 
-    iccoa_mux_stats_t     mux;
-    iccoa_mpegts_stats_t  mpegts;
+    iccoa_xport_mode_t    xport_mode;
+    bool                  rtsp_udp_negotiated;
+    bool                  peer_connected;
+    uint64_t              peer_connects;
+    char                  peer_ip[64];
+
+    iccoa_mux_stats_t      mux;
+    iccoa_chan_bus_stats_t bus;
+    iccoa_mpegts_stats_t   mpegts;
 } iccoa_session_stats_t;
 
 typedef struct iccoa_session iccoa_session_t;
@@ -162,7 +184,32 @@ typedef struct iccoa_session iccoa_session_t;
 /* Lifecycle */
 iccoa_session_t *iccoa_session_create(iccoa_transport_t transport,
                                       const iccoa_session_options_t *opts);
+iccoa_session_t *iccoa_session_create_wifi(const iccoa_chan_bus_wifi_cfg_t *wifi_cfg,
+                                           const iccoa_session_options_t *opts);
 void             iccoa_session_destroy(iccoa_session_t *sess);
+
+/* v2.0 Graceful transport hot-switch (e.g. WIFI_DIRECT <-> USB_AOA) with 50ms flush window */
+int  iccoa_session_switch_transport(iccoa_session_t *sess,
+                                    iccoa_xport_mode_t new_mode,
+                                    const iccoa_transport_t *usb_transport,
+                                    const iccoa_chan_bus_wifi_cfg_t *wifi_cfg,
+                                    uint32_t flush_ms);
+
+/* v2.0 Graceful teardown with TX/ACK flush window (default 50ms) before closing sockets/USB */
+void iccoa_session_graceful_flush_disconnect(iccoa_session_t *sess, uint32_t flush_ms);
+
+/* v2.0 Update wireless/wired AUTH PIN override (e.g. fixed 6-digit wireless PIN) */
+void iccoa_session_set_pin(iccoa_session_t *sess, const char *pin);
+void iccoa_session_set_pin_override(iccoa_session_t *sess, const char *pin);
+
+/* v2.0.3 / v2.0.7: Update wireless RTP/AVP/TCP preference & SoftAP center frequency (MHz) */
+void     iccoa_session_set_wifi_prefer_rtp_tcp(iccoa_session_t *sess, bool prefer_tcp);
+void     iccoa_session_set_wifi_freq_mhz(iccoa_session_t *sess, uint32_t freq_mhz);
+uint32_t iccoa_session_calc_idr_cooldown_ms(iccoa_xport_mode_t mode, uint32_t wifi_freq_mhz);
+
+/* v2.0 Reset active wireless peer & protocol state while keeping AUTH(57209) and
+ * RTP(15550) listener sockets continuously bound (zero listen vacuum across reconnects). */
+void iccoa_session_reset_wifi_peer(iccoa_session_t *sess);
 
 /* Process one incoming Mux frame (for single-threaded/deterministic tests or event loop).
  * Returns 1 if a frame was processed, 0 on timeout, <0 on disconnect/error. */
@@ -204,8 +251,12 @@ bool iccoa_session_payload_looks_like_adts(const uint8_t *p, size_t len);
 
 /* Direct accessors / snapshots */
 bool                  iccoa_session_is_alive(const iccoa_session_t *sess);
+bool                  iccoa_session_has_peer(const iccoa_session_t *sess);
+uint64_t              iccoa_session_get_peer_gen(const iccoa_session_t *sess);
 iccoa_session_state_t iccoa_session_get_state(const iccoa_session_t *sess);
+iccoa_xport_mode_t    iccoa_session_get_xport_mode(const iccoa_session_t *sess);
 iccoa_mux_t          *iccoa_session_get_mux(iccoa_session_t *sess);
+iccoa_chan_bus_t     *iccoa_session_get_bus(iccoa_session_t *sess);
 void                  iccoa_session_get_stats(iccoa_session_t *sess, iccoa_session_stats_t *out);
 
 #ifdef __cplusplus

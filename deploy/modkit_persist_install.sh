@@ -1,5 +1,5 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ModKit Root Persist Autostart & Watchdog v1.9.2
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ModKit Root Persist Autostart & Watchdog v1.9.3
 # Installed to: /mnt/ota/modkit/Mods/VW_ICCOA_CarLink/Persist/install.sh
 # Executed at boot by /mnt/ota/modkit/modkit_persist.sh via: ksh "$dir/Persist/install.sh" (as root).
 #
@@ -39,7 +39,7 @@ truncate_log_if_large() {
 log_launch() {
     truncate_log_if_large "$LAUNCH_LOG"
     NOW_STR=$(date "+%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "boot")
-    echo "[iccoa_persist v1.9.2 $NOW_STR pid=$$] $1" >> "$LAUNCH_LOG" 2>/dev/null
+    echo "[iccoa_persist v1.9.3 $NOW_STR pid=$$] $1" >> "$LAUNCH_LOG" 2>/dev/null
     chmod 644 "$LAUNCH_LOG" 2>/dev/null
 }
 
@@ -149,7 +149,7 @@ truncate_log_if_large "$SUP_LOG"
 
 ELAPSED_SEC=0
 log_launch "supervisor --daemon active (uid=$(id -u 2>/dev/null || echo unknown) sup_log=$SUP_LOG)"
-log_sup "started v1.9.2 (uid=$(id -u 2>/dev/null || echo unknown) bin=$DAEMON_BIN)"
+log_sup "started v1.9.3 (uid=$(id -u 2>/dev/null || echo unknown) bin=$DAEMON_BIN)"
 
 # Step 1: Wait up to 60s for /dev/io-usb/io-usb
 W_USB=0

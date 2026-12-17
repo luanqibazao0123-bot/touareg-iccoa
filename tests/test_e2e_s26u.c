@@ -510,18 +510,55 @@ static void test_suite_usb_filters_and_aoa_serial(void) {
     CHECK(!iccoa_usb_should_probe_aoa(0x04E8u, 0x4001u, 0x00u, NULL, 0));
     CHECK(!iccoa_usb_should_probe_aoa(0x04E8u, 0x6860u, 0x00u, NULL, 0));
 
-    /* Apple iPhone CarPlay (0x05AC) & USB Hubs (0x09) -> MUST NEVER probe! */
+    /* Apple iPhone CarPlay (0x05AC), Huawei HiCar (0x12D1), Honor HiCar (0x339B) & USB Hubs (0x09) -> MUST NEVER probe! */
+    uint8_t hicar_ncm_ifaces[3] = { 0x02u, 0x0Au, 0xFFu };
+    CHECK(iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_APPLE));
+    CHECK(iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_HUAWEI));
+    CHECK(iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_HONOR_HICAR));
+    CHECK(!iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_SAMSUNG));
+    CHECK(!iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_HONOR));
+    CHECK(!iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_HONOR_NEW));
     CHECK(!iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_APPLE));
+    CHECK(!iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HUAWEI));
+    CHECK(!iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HONOR_HICAR));
     CHECK(!iccoa_usb_should_probe_aoa(0x05ACu, 0x12A8u, 0x00u, s26u_ifaces, 2));
+    CHECK(!iccoa_usb_should_probe_aoa(0x12D1u, 0x107Eu, 0x00u, s26u_ifaces, 2));
+    CHECK(!iccoa_usb_should_probe_aoa(0x12D1u, 0x107Eu, 0xEFu, hicar_ncm_ifaces, 3));
+    CHECK(!iccoa_usb_should_probe_aoa(0x339Bu, 0x107Eu, 0x00u, s26u_ifaces, 2));
+    CHECK(!iccoa_usb_should_probe_aoa(0x339Bu, 0x107Eu, 0xEFu, hicar_ncm_ifaces, 3));
     CHECK(!iccoa_usb_should_probe_aoa(0x04E8u, 0x1234u, 0x09u, NULL, 0));
 
-    /* Other ICCOA Android OEMs -> supported */
+    /* v1.9.3 P0 regression: portable AOA probe scheduler itself strictly rejects 0x05AC/0x12D1/0x339B */
+    {
+        iccoa_aoa_probe_sched_t ig_sched;
+        iccoa_aoa_probe_schedule_init(&ig_sched, 400u, 5000u, 5u);
+        iccoa_aoa_probe_dev_id_t huawei_dev = { 1, 2, 1, ICCOA_USB_VID_HUAWEI, 0x107Eu, 0xFF, 0x00, 0x00, 1, 0, 0 };
+        iccoa_aoa_probe_dev_id_t honor_hc   = { 1, 3, 1, ICCOA_USB_VID_HONOR_HICAR, 0x107Eu, 0xFF, 0x00, 0x00, 1, 0, 0 };
+        iccoa_aoa_probe_dev_id_t apple_dev  = { 1, 4, 1, ICCOA_USB_VID_APPLE, 0x12A8u, 0xFF, 0x00, 0x00, 1, 0, 0 };
+        bool is_new_ig = true;
+        CHECK(iccoa_aoa_probe_schedule_enqueue(&ig_sched, &huawei_dev, 1000u, &is_new_ig) == ICCOA_ERR_UNSUPPORTED);
+        CHECK(!is_new_ig);
+        CHECK(iccoa_aoa_probe_schedule_enqueue(&ig_sched, &honor_hc,   1001u, &is_new_ig) == ICCOA_ERR_UNSUPPORTED);
+        CHECK(!is_new_ig);
+        CHECK(iccoa_aoa_probe_schedule_enqueue(&ig_sched, &apple_dev,  1002u, &is_new_ig) == ICCOA_ERR_UNSUPPORTED);
+        CHECK(!is_new_ig);
+        CHECK(iccoa_aoa_probe_schedule_pending_count(&ig_sched) == 0u);
+    }
+
+    /* Other ICCOA Android OEMs (incl. Honor 0x29A9 & New Honor 0x351D) -> supported */
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_GOOGLE));
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_OPPO));
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_ONEPLUS));
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_REALME));
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_XIAOMI));
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_VIVO));
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_MEIZU));
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HONOR));
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HONOR_NEW));
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_ZTE));
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_LENOVO));
+    CHECK(iccoa_usb_should_probe_aoa(ICCOA_USB_VID_HONOR,     0x1001u, 0x00u, s26u_ifaces, 2));
+    CHECK(iccoa_usb_should_probe_aoa(ICCOA_USB_VID_HONOR_NEW, 0x1001u, 0x00u, s26u_ifaces, 2));
 
     /* AOA re-enumerated VID/PID & strict Interface 0 (0xFF/0xFF/0x00) claim check */
     CHECK(iccoa_usb_is_aoa_device(0x18D1u, 0x2D00u));
@@ -1642,8 +1679,9 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
  * ============================================================================ */
 
 static void test_suite_v11_aoa_wire_and_urb_validation(void) {
-    CHECK(strcmp(ICCOA_DAEMON_VERSION, "1.9.2") == 0);
-    CHECK(strcmp(ICCOA_VERSION_STR, "1.9.2") == 0);
+    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.8") == 0);
+    CHECK(strcmp(ICCOA_VERSION, "2.0.8") == 0);
+    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.8") == 0);
     CHECK(strcmp(iccoa_err_str(ICCOA_ERR_USB_UNPLUGGED), "USB_UNPLUGGED") == 0);
     CHECK(strcmp(ICCOA_SDK_VERSION, "v1.5.1-touareg-qnx") == 0);
     CHECK(ICCOA_MPEGTS_IDLE_FLUSH_MS == 150u);
@@ -4490,6 +4528,15 @@ static void test_suite_v18_call_routing_mute_sync_and_usb_unplug(void) {
 
         /* ---- 12f: v1.9.1 P0-A4 E2E: HMI VIEW_RECT(0) during active call DEFERS ent=167 release until hangup! ---- */
         {
+            /* Arm active projection (video_claimed=true) so VIEW_RECT gating mirrors real casting */
+            const uint32_t CH_RTP_12F = 11u;
+            phone_send_ch1_create(&pipe, ICCOA_PORT_RTP, (int32_t)CH_RTP_12F,
+                                  ICCOA_MUX_SOCK_TYPE_CLIENT, ICCOA_MUX_MSG_TYPE_RAW);
+            drain_car_poll(sess);
+            uint8_t dummy_rtp[16] = { 0x00, 0x0E, 0x80, 0x21, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+            phone_send_mux_frame(&pipe, CH_RTP_12F, dummy_rtp, sizeof(dummy_rtp));
+            drain_car_poll(sess);
+
             vst.active_conn = 167;
             vst.active_ent_conn = 167;
             iccoa_session_on_vehicle_status(sess, &vst);
@@ -4562,7 +4609,7 @@ static void test_suite_v18_call_routing_mute_sync_and_usb_unplug(void) {
 
 int main(void) {
     (void)iccoa_log_init(NULL, ICCOA_LOG_WARN, false);
-    printf("=== touareg-iccoa v1.9.2 End-to-End S26U (3.2.00.38) Integration Test ===\n");
+    printf("=== touareg-iccoa v1.9.3 End-to-End S26U (3.2.00.38) Integration Test ===\n");
     RUN_SUITE(test_suite_usb_filters_and_aoa_serial);
     RUN_SUITE(test_suite_e2e_s26u_full_session_and_quick_reconnect);
     RUN_SUITE(test_suite_v11_aoa_wire_and_urb_validation);

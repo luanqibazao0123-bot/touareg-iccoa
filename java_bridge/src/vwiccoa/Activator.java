@@ -5,7 +5,7 @@ import org.osgi.framework.BundleActivator;
 import org.osgi.framework.BundleContext;
 
 /**
- * OSGi BundleActivator for VWICCOABridge v1.9.2 (Touareg CR7 / MH2p P2878 / J9 -jcl:foun11).
+ * OSGi BundleActivator for VWICCOABridge v1.9.3 (Touareg CR7 / MH2p P2878 / J9 -jcl:foun11).
  * Independent package (vwiccoa) and OSGi symbolic name (vwiccoa.VWICCOABridge) so it coexists
  * cleanly alongside VWScrcpyBridge (vwsc) and VWClusterNav (vwcn) with zero conflicts.
  */
@@ -22,7 +22,7 @@ public final class Activator implements BundleActivator {
     public void start(BundleContext ctx) {
         try {
             if (new File(DISABLE_FILE).exists()) {
-                ProbeLog.log("VWICCOABridge v1.9.2 disabled via " + DISABLE_FILE);
+                ProbeLog.log("VWICCOABridge v1.9.3 disabled via " + DISABLE_FILE);
                 return;
             }
             TouchZoneFilter filter = new TouchZoneFilter("/tmp");
@@ -49,7 +49,7 @@ public final class Activator implements BundleActivator {
 
     public void stop(BundleContext ctx) {
         try {
-            ProbeLog.log("VWICCOABridge v1.9.2 Activator.stop");
+            ProbeLog.log("VWICCOABridge v1.9.3 Activator.stop");
             if (audioFocusServer != null) {
                 audioFocusServer.stop();
                 audioFocusServer = null;

@@ -361,6 +361,58 @@ void iccoa_config_set_car_id(iccoa_config_t *cfg, const uint8_t car_id_6b[6]) {
     iccoa_b64_encode_6b(car_id_6b, cfg->usb_pin);
 }
 
+bool iccoa_wifi_pin_is_valid(const char *pin) {
+    if (!pin) {
+        return false;
+    }
+    for (size_t i = 0; i < 6u; i++) {
+        if (pin[i] < '0' || pin[i] > '9') {
+            return false;
+        }
+    }
+    return pin[6] == '\0';
+}
+
+bool iccoa_config_load_wifi_pin_file(iccoa_config_t *cfg, const char *path) {
+    if (!cfg) {
+        return false;
+    }
+    snprintf(cfg->wifi_pin, sizeof(cfg->wifi_pin), "%s", ICCOA_DEFAULT_WIFI_PIN);
+    if (!path || path[0] == '\0') {
+        return false;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        return false;
+    }
+    char raw[128];
+    size_t got = fread(raw, 1, sizeof(raw) - 1u, fp);
+    fclose(fp);
+    raw[got] = '\0';
+
+    /* Skip optional UTF-8 BOM */
+    char *s = raw;
+    if (got >= 3u && (unsigned char)s[0] == 0xEFu &&
+        (unsigned char)s[1] == 0xBBu && (unsigned char)s[2] == 0xBFu) {
+        s += 3;
+    }
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') {
+        s++;
+    }
+    size_t len = strlen(s);
+    while (len > 0u && (s[len - 1u] == ' ' || s[len - 1u] == '\t' ||
+                        s[len - 1u] == '\r' || s[len - 1u] == '\n')) {
+        s[--len] = '\0';
+    }
+    if (iccoa_wifi_pin_is_valid(s)) {
+        snprintf(cfg->wifi_pin, sizeof(cfg->wifi_pin), "%s", s);
+        return true;
+    }
+    ICCOA_LOGW("CONFIG", "Invalid wireless PIN in '%s' (must be 6 ASCII digits) -> falling back to default %s",
+               path, ICCOA_DEFAULT_WIFI_PIN);
+    return false;
+}
+
 void iccoa_config_init_defaults(iccoa_config_t *cfg) {
     if (!cfg) {
         return;
@@ -368,6 +420,7 @@ void iccoa_config_init_defaults(iccoa_config_t *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     static const uint8_t default_id[6] = { 0x56, 0x57, 0x32, 0x38, 0x37, 0x38 }; /* "VW2878" */
     iccoa_config_set_car_id(cfg, default_id);
+    snprintf(cfg->wifi_pin, sizeof(cfg->wifi_pin), "%s", ICCOA_DEFAULT_WIFI_PIN);
 
     snprintf(cfg->model_id, sizeof(cfg->model_id), "%s", ICCOA_DEFAULT_MODEL_ID);
     snprintf(cfg->short_name, sizeof(cfg->short_name), "%s", ICCOA_DEFAULT_SHORT_NAME);

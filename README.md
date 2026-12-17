@@ -1,11 +1,11 @@
 # Touareg ICCOA CarLink
 
-[![Release](https://img.shields.io/badge/release-v1.9.2-blue.svg)](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases)
+[![Release](https://img.shields.io/badge/release-v2.0.8-blue.svg)](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases)
 [![Platform](https://img.shields.io/badge/target-QNX%206.6%20ARMv7%20(MH2p)-0078D4.svg)](#系统架构)
 [![Java Bridge](https://img.shields.io/badge/OSGi%20Bridge-Java%201.4%20(IBM%20J9)-orange.svg)](#源码编译与测试)
 [![License](https://img.shields.io/badge/license-GPL--2.0-green.svg)](LICENSE)
 
-**大众途锐 CR7（MH2p / QNX 6.6）原厂车机原生有线 ICCOA CarLink 互联方案** — 无需外接 CarLink/CarPlay 互联盒子，直接通过车机原厂 USB 接口连接支持 ICCOA CarLink 协议的安卓手机，在 15 英寸原厂中控屏上实现 **60fps/30fps 硬件解码投屏、多点触控、方向盘按键联动、48kHz 立体声与全双工通话**，并完整保留原厂 Apple CarPlay。
+**大众途锐 CR7（MH2p / QNX 6.6）原厂车机原生有线 + 无线双模 ICCOA CarLink 互联方案** — 无需外接 CarLink/CarPlay 互联盒子，通过车机原厂 USB 接口连接支持 ICCOA CarLink 协议的安卓手机（有线 USB AOA 直连，或经 **Realtek RTL8761B 蓝牙棒 BLE 敲门 + 车机 5GHz Wi-Fi** 无线投屏），在 15 英寸原厂中控屏上实现 **60fps/30fps 硬件解码投屏、多点触控、方向盘按键联动、48kHz 立体声与全双工通话**，并完整保留原厂 Apple CarPlay。
 
 > **独立纯净版**：本项目仅包含 **ICCOA CarLink 原生守护进程（`touareg_iccoacd`）与 OSGi 桥接插件（`VWICCOABridge.jar`）**，内置本地 DSI 音频焦点服务（`127.0.0.1:6035`），开箱即用，不依赖任何第三方车机扩展插件。
 
@@ -38,6 +38,10 @@
 - **广谱手机品牌兼容（15 条 USB 放行规则）**：
   - 支持三星（含 Galaxy S25/S26 Ultra ICCOA v1.7 协议兼容）、小米/红米、OPPO、一加、Realme、vivo/iQOO、荣耀、魅族、中兴、联想等支持 ICCOA CarLink 的机型。
   - **绝对不触碰 Apple `0x05AC`**，原厂有线/无线 CarPlay 自动检测与 0ms 让位，拔出 iPhone 或退出 CarPlay 后自动恢复。
+- **有线 + 无线双模（v2.0.8）**：
+  - **有线**：原厂 USB 数据口 USB AOA 2.0 直连，延迟最低、最稳定，插线即用。
+  - **无线**：内置 QNX 原生 USB-HCI 驱动，直驱 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**发送 BLE `0xFCFB` 广播 + GATT `UnionShare` 服务，把车机 5GHz Wi-Fi（`bcm0`）凭证交给手机，完成「蓝牙敲门 → 5GHz Wi-Fi 直连投屏」，音视频全程走车机原生硬解，零外接盒子；上车无感自动回连。
+  - **共享蓝牙 Hub**（`:50441`）：单根 RTL8761B 蓝牙棒可同时服务无线 HiCar 与无线 ICCOA，互不冲突。
 - **高稳定车规级音频引擎（v1.9.2）**：
   - 内置 FAAD2 2.11 AAC 解码器 + 纯定点 4 路独立 48kHz 立体声软件混音总线（`music_bus` / `voice_bus` / `ring_bus` / `prompt_bus`），独立重采样与抗漂移水印缓冲，导航播报自动压低音乐（-12dB），来电响铃与接通零卡顿。
   - 默认 **Mode A（`MPL8/167 + MIC6`）USB 全双工通话**，内置 `DSIBluetooth` + `DSIPhoneManager` 双服务会话期 HFP 暂离与拔线/CarPlay 100% 自动恢复（含**开机蓝牙迟到自动让位守卫**，防止蓝牙晚连反抢焦点）。
@@ -71,7 +75,7 @@ flowchart LR
 | 项目 | 说明 |
 |---|---|
 | **已验证车型与车机** | 2019–2023 大众途锐 CR7（MH2p / QNX 6.6，已实车验证固件 `MH2p_CN_VWG36_P2878`） |
-| **已验证连接方式** | 原厂中控 USB 数据口有线连接（USB AOA 2.0） |
+| **已验证连接方式** | 有线：原厂中控 USB 数据口（USB AOA 2.0）；无线：Realtek RTL8761B（`0BDA:8771`）蓝牙棒 + 车机 5GHz Wi-Fi（`bcm0`） |
 | **支持手机品牌** | 三星（One UI CarLife+/CarLink 组件）、小米 / Redmi（CarWith）、OPPO / 一加 / Realme（Car+）、vivo / iQOO（Jovi InCar）、荣耀（CarLife/ICCOA）、魅族等 |
 | **原厂 CarPlay 共存** | 完全共存；iPhone 有线/无线接入时自动让位，不修改 Apple `0x05AC` 配置 |
 | **开机自启** | 支持通过 ModKit Persist Hook（`/mnt/ota/modkit/Mods/VW_ICCOA_CarLink/Persist/install.sh`）以 `root` 自动拉起并守护 |
@@ -132,13 +136,13 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
 | 方案 | 当前状态 | 参考硬件与型号 | 价格 | 说明与避坑 |
 | :--- | :---: | :--- | :---: | :--- |
 | **A. 成品「CarPlay 转无线 CarLink」盒子** | **现在立刻可用** | 车连易、君用等明确支持 **CarPlay 转无线 ICCOA CarLink** 的品牌型号 | 150–350 元 | 插上即用、免折腾；⚠️ **勿买几十元仅支持有线 CarLife / Android Auto 的便宜棒**（协议不互通）；会占用原厂 CarPlay 通道。 |
-| **B. 现代 USB 蓝牙 5.0 / 5.3 接收器成品**（小棒免刷固件） | **`v2.0` 原生无线规划**（`v1.9.2` 暂未含无线驱动） | 首选 **Realtek `RTL8761B` / `RTL8761BU` / `RTL8761BW`**（硬件 ID `VID_0BDA`）：<br>• **绿联 CM390**（蓝牙 5.0，`RTL8761B`）<br>• **奥睿科 BTA-508**（蓝牙 5.0，`RTL8761B`）<br>• **TP-Link UB500 / UB5A**（蓝牙 5.0，`RTL8761B`）<br>• **华硕 USB-BT500**（蓝牙 5.0，`RTL8761BU`）<br>• **绿联 CM591** / **TP-Link UB500 Plus**（蓝牙 5.3，选购时确认 Realtek `VID_0BDA` 批次） | 20–35 元 | **替代已停产高仿泛滥的老旧蓝牙 4.0（`CSR8510`）**；开源固件成熟，小棒买来免刷机直插车机空闲 USB 口，待 `v2.0` 上线后由车机驱动发 BLE 敲门并复用原车 5GHz Wi-Fi 硬解。<br>⚠️ 避坑 5–15 元无牌杂牌棒及非标私有 5.4 芯片（如炬芯 `ATS2851` / `BR8651`）。 |
-| **C. 带壳 ESP32-S3 / ESP32-C3 迷你 USB-A 直插棒** | **`v2.0` 原生无线规划**（最稳推荐） | `ESP32-S3 USB Dongle 带外壳`、`LilyGO T-Dongle-S3`、`ESP32-C3 迷你 USB-A 带壳直插`（原生 USB 或 CP2102，避开 CH340） | 15–35 元 | 乐鑫原厂芯片零假货，自带商用级 BLE 5.0（NimBLE）协议栈；电脑 10 秒刷入一次 BLE 敲门固件后永久插车机空闲 USB 口即可。 |
+| **B. 现代 USB 蓝牙 5.0 / 5.3 接收器成品**（小棒免刷固件） | **✅ `v2.0.8` 已原生支持无线** | 首选 **Realtek `RTL8761B` / `RTL8761BU` / `RTL8761BW`**（硬件 ID `VID_0BDA`）：<br>• **绿联 CM390**（蓝牙 5.0，`RTL8761B`）<br>• **奥睿科 BTA-508**（蓝牙 5.0，`RTL8761B`）<br>• **TP-Link UB500 / UB5A**（蓝牙 5.0，`RTL8761B`）<br>• **华硕 USB-BT500**（蓝牙 5.0，`RTL8761BU`）<br>• **绿联 CM591** / **TP-Link UB500 Plus**（蓝牙 5.3，选购时确认 Realtek `VID_0BDA` 批次） | 20–35 元 | **替代已停产高仿泛滥的老旧蓝牙 4.0（`CSR8510`）**；开源固件成熟，小棒买来免刷机直插车机空闲 USB 口，`v2.0.8` 起由车机驱动发 BLE 敲门并复用原车 5GHz Wi-Fi 硬解。<br>⚠️ 避坑 5–15 元无牌杂牌棒及非标私有 5.4 芯片（如炬芯 `ATS2851` / `BR8651`）。 |
+| **C. 带壳 ESP32-S3 / ESP32-C3 迷你 USB-A 直插棒** | 可选备选（需烧录一次 BLE 敲门固件） | `ESP32-S3 USB Dongle 带外壳`、`LilyGO T-Dongle-S3`、`ESP32-C3 迷你 USB-A 带壳直插`（原生 USB 或 CP2102，避开 CH340） | 15–35 元 | 乐鑫原厂芯片零假货，自带商用级 BLE 5.0（NimBLE）协议栈；电脑 10 秒刷入一次 BLE 敲门固件后永久插车机空闲 USB 口即可。 |
 
 ### 蓝牙接收器验货与车载使用方法（简版，详见 [docs/WIRELESS_GUIDE.md](docs/WIRELESS_GUIDE.md)）
 1. **电脑 10 秒验芯片**：买到蓝牙棒后先插 Windows 电脑 → 「设备管理器」→「蓝牙」→ 右键设备「属性 → 详细信息 → 硬件 Id」，确认包含 **`VID_0BDA`**（正版 Realtek `RTL8761B/BU/BW` 家族，非山寨芯片）；
 2. **车载插入位置**：直接插在途锐**前排中控下方或扶手箱的空闲 USB 数据口**（**不要插后排纯充电口**，不要接集线器；另一个前排 USB 口仍可正常插线充电或走有线模式）；
-3. **无线配对与日常连接（`v2.0` 无线版上线后）**：蓝牙小棒仅负责发 BLE 广播并交接车机 5GHz Wi-Fi，**完全不碰原车蓝牙 HFP 通话与无线 CarPlay**；手机开启蓝牙和 Wi-Fi，打开系统自带车联（三星车联 / 小米 CarWith / OPPO Car+ / vivo Jovi InCar）搜索连接即可自动切入 5GHz 直连投屏，后续上车无感自动回连。
+3. **无线配对与日常连接（`v2.0.8` 无线版）**：蓝牙小棒仅负责发 BLE 广播并交接车机 5GHz Wi-Fi，**完全不碰原车蓝牙 HFP 通话与无线 CarPlay**；手机开启蓝牙和 Wi-Fi，打开系统自带车联（三星车联 / 小米 CarWith / OPPO Car+ / vivo Jovi InCar）搜索连接即可自动切入 5GHz 直连投屏，后续上车无感自动回连。
 
 ---
 
@@ -146,9 +150,9 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
 
 ```text
 touareg-iccoa/
-├── src/                  # QNX 6.6 ARMv7 C11 守护进程核心源码 (touareg_iccoacd v1.9.2)
+├── src/                  # QNX 6.6 ARMv7 C11 守护进程核心源码 (touareg_iccoacd v2.0.8)
 ├── java_bridge/          # IBM J9 Java 1.4 OSGi 桥接模块源码、单测与字节码审计器
-├── tests/                # 4 套 C11 主机单元测试与 S26U 端到端协议仿真套件
+├── tests/                # 7 套 C11 主机单元测试（含 BLE HCI / 无线 E2E / Wi-Fi 总线）与 S26U 端到端仿真套件
 ├── deploy/               # 纯 POSIX QNX 安装、卸载、诊断、ModKit 自启与单 U 盘刷机脚本
 ├── tools/                # 主机测试编译、QNX ARMv7 交叉编译、USTAR 与单 U 盘直刷打包脚本
 ├── third_party/          # 精简版 mbedTLS 3.6.2 与 FAAD2 2.11 开源依赖
@@ -193,8 +197,8 @@ python java_bridge/build_bridge.py
 # 编译并执行 ELF ABI / DT_HASH / 依赖库白名单审计
 QNX_SYSROOT=/path/to/qnx-sysroot python tools/build_qnx.py
 
-# 打包纯 POSIX USTAR 发布包 dist/touareg_iccoa_v1.9.2.tar（含隐私与完整性门禁）
-python tools/package_release.py
+# 打包 v2.0.8 双模纯 POSIX USTAR 发布包 dist/touareg_iccoa_v2.0.tar（含隐私与完整性门禁）
+python tools/package_v20.py
 
 # 打包纯原厂单 U 盘免拆直刷安装包与一键卸载包（需准备 LF 检出的 LawPaul/MH2p_SD_ModKit）
 git clone -c core.autocrlf=false --depth 1 https://github.com/LawPaul/MH2p_SD_ModKit.git /tmp/MH2p_SD_ModKit

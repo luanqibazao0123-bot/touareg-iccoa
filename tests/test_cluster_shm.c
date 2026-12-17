@@ -589,9 +589,14 @@ static void test_multi_brand_detection_and_usb_vids(void) {
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HONOR)     == true); /* 0x29A9 */
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HONOR_NEW) == true); /* 0x351D */
     CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_MEIZU)     == true);
-    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_ZTE)       == true); /* 0x19D2 */
-    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_LENOVO)    == true); /* 0x17EF */
-    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_APPLE)     == false);
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_ZTE)         == true); /* 0x19D2 */
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_LENOVO)      == true); /* 0x17EF */
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_APPLE)       == false);
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HUAWEI)      == false); /* 0x12D1 HiCar */
+    CHECK(iccoa_usb_is_supported_phone_vid(ICCOA_USB_VID_HONOR_HICAR) == false); /* 0x339B HiCar */
+    CHECK(iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_APPLE)      == true);
+    CHECK(iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_HUAWEI)     == true);
+    CHECK(iccoa_usb_is_strictly_ignored_vid(ICCOA_USB_VID_HONOR_HICAR)== true);
 
     /* 4b. Pre-AOA last_probed_vid 30s TTL cache */
     iccoa_usb_aoa_t *usb = iccoa_usb_aoa_create(NULL);
@@ -600,10 +605,12 @@ static void test_multi_brand_detection_and_usb_vids(void) {
     CHECK(iccoa_usb_aoa_get_last_probed_vid(usb, 5000u)  == 0x2717u);
     CHECK(iccoa_usb_aoa_get_last_probed_vid(usb, 35000u) == 0x2717u);
     CHECK(iccoa_usb_aoa_get_last_probed_vid(usb, 35001u) == 0u); /* expired past 30s */
-    /* Apple / Google AOA VID must not overwrite cached phone VID */
+    /* Apple / Google AOA / Huawei HiCar / Honor HiCar VIDs must not overwrite cached phone VID */
     iccoa_usb_aoa_record_probed_vid(usb, 0x22D9u, 40000u);
     iccoa_usb_aoa_record_probed_vid(usb, 0x18D1u, 41000u);
     iccoa_usb_aoa_record_probed_vid(usb, 0x05ACu, 41500u);
+    iccoa_usb_aoa_record_probed_vid(usb, 0x12D1u, 41600u);
+    iccoa_usb_aoa_record_probed_vid(usb, 0x339Bu, 41700u);
     CHECK(iccoa_usb_aoa_get_last_probed_vid(usb, 42000u) == 0x22D9u);
     iccoa_usb_aoa_destroy(usb);
 

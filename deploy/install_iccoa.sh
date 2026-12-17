@@ -1,6 +1,6 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink Safe Installer v1.9.2
-# Supports BOTH fresh install and seamless idempotent in-place upgrade from v1.0..v1.9.1 -> v1.9.2.
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink Safe Installer v1.9.3
+# Supports BOTH fresh install and seamless idempotent in-place upgrade from v1.0..v1.9.2 -> v1.9.3.
 # Strict QNX 6.6 / P2878 safety rules:
 #   1. Pure POSIX sh + awk only (zero curl/nc/tr/dirname/sed -i/mktemp/json rewriters).
 #   2. Preserves VW '##' comments in /mnt/system/etc/eso/production/smartphone_integrator.json.
@@ -21,14 +21,24 @@ case "$0" in
 esac
 SRC=$(cd "$SRC_DIR" && pwd)
 
-SI_JSON="/mnt/system/etc/eso/production/smartphone_integrator.json"
-BP_FILE="/mnt/app/eso/hmi/lsd/config/bundles.properties"
-JARS_DIR="/mnt/app/eso/hmi/lsd/jars"
-APP_DIR="/mnt/app/eso/bin/apps/touareg_iccoa"
-PERSIST_DIR="/mnt/persist_new/vw_iccoa"
-BACKUP_DIR="/mnt/persist_new/backup"
+APP_ROOT="${ICCOA_APP_ROOT:-/mnt/app}"
+SYS_ROOT="${ICCOA_SYS_ROOT:-/mnt/system}"
+PERSIST_ROOT="${ICCOA_PERSIST_ROOT:-/mnt/persist_new}"
+OTA_ROOT="${ICCOA_OTA_ROOT:-/mnt/ota}"
+TMP_ROOT="${ICCOA_TMP_ROOT:-/tmp}"
+SKIP_MOUNT="${ICCOA_SKIP_MOUNT:-0}"
+SKIP_STOP="${ICCOA_SKIP_STOP:-0}"
+SKIP_EXEC="${ICCOA_SKIP_EXEC:-0}"
+EXPECTED_VER="${ICCOA_EXPECTED_VER:-2.0.8}"
 
-MODKIT_MODS_DIR="/mnt/ota/modkit/Mods"
+SI_JSON="$SYS_ROOT/etc/eso/production/smartphone_integrator.json"
+BP_FILE="$APP_ROOT/eso/hmi/lsd/config/bundles.properties"
+JARS_DIR="$APP_ROOT/eso/hmi/lsd/jars"
+APP_DIR="$APP_ROOT/eso/bin/apps/touareg_iccoa"
+PERSIST_DIR="$PERSIST_ROOT/vw_iccoa"
+BACKUP_DIR="$PERSIST_ROOT/backup"
+
+MODKIT_MODS_DIR="$OTA_ROOT/modkit/Mods"
 MODKIT_APP_DIR="$MODKIT_MODS_DIR/VW_ICCOA_CarLink"
 MODKIT_PERSIST_DIR="$MODKIT_APP_DIR/Persist"
 MODKIT_PERSIST_DST="$MODKIT_PERSIST_DIR/install.sh"
@@ -41,10 +51,10 @@ BIN_NAME="touareg_iccoacd"
 MODKIT_NAME="modkit_persist_install.sh"
 BNAME="VWICCOABridge"
 BACT="vwiccoa.Activator"
-BCMT="# VWICCOABridge v1.9.2: Native ICCOA [16,59] + Built-in :6035 Focus/Stuck-112 Self-Heal + Dual BT/PM HFP Guard"
+BCMT="# VWICCOABridge v1.9.3: Native ICCOA [16,59] + HiCar Coexist (0x12D1/0x339B Ignore + MirrorLink Flag) + Stuck-112 Self-Heal + Cluster Stretch-Fill"
 
-TMP_SI="/tmp/iccoa_si_json_new"
-TMP_BP="/tmp/iccoa_bp_new"
+TMP_SI="$TMP_ROOT/iccoa_si_json_new"
+TMP_BP="$TMP_ROOT/iccoa_bp_new"
 
 NO_REBOOT=0
 for arg in "$@"; do
@@ -54,7 +64,7 @@ for arg in "$@"; do
 done
 
 echo "================================================================"
-echo " Touareg CR7 (P2878) ICCOA CarLink Safe Installer v1.9.2"
+echo " Touareg CR7 (P2878) ICCOA CarLink Safe Installer v1.9.3"
 echo " Source dir : $SRC"
 echo "================================================================"
 
@@ -143,7 +153,7 @@ fi
 # ----------------------------------------------------------------
 mkdir -p "$PERSIST_DIR" "$BACKUP_DIR" 2>/dev/null
 if [ ! -d "$PERSIST_DIR" ] || [ ! -d "$BACKUP_DIR" ]; then
-    mount -uw /mnt/persist_new 2>/dev/null
+    [ "$SKIP_MOUNT" != "1" ] && mount -uw "$PERSIST_ROOT" 2>/dev/null
     mkdir -p "$PERSIST_DIR" "$BACKUP_DIR" || { echo "ABORT: cannot create $PERSIST_DIR or $BACKUP_DIR"; exit 1; }
 fi
 chmod 700 "$PERSIST_DIR" 2>/dev/null
@@ -171,6 +181,16 @@ fi
 ORIG_SI_SIZE=$(get_size "$SI_JSON")
 ORIG_SI_LINES=$(get_lines "$SI_JSON")
 ORIG_SI_CMTS=$(awk '/^[ \t]*##/ {c++} END {print c+0}' "$SI_JSON")
+ORIG_HICAR_RULES=$(awk '
+BEGIN { in_ign = 0; c = 0 }
+/"ignoredDeviceList"[ \t]*:[ \t]*\[/ { in_ign = 1; next }
+in_ign == 1 && /^[ \t]*\][ \t]*,?[ \t]*$/ { in_ign = 0; next }
+in_ign == 1 {
+    low = tolower($0)
+    if (index(low, "\"0x12d1:") > 0 || index(low, "\"0x339b:") > 0) c++
+}
+END { print c+0 }
+' "$SI_JSON")
 
 rm -f "$TMP_SI"
 awk '
@@ -269,6 +289,16 @@ fi
 NEW_SI_SIZE=$(get_size "$TMP_SI")
 NEW_SI_LINES=$(get_lines "$TMP_SI")
 NEW_SI_CMTS=$(awk '/^[ \t]*##/ {c++} END {print c+0}' "$TMP_SI")
+NEW_HICAR_RULES=$(awk '
+BEGIN { in_ign = 0; c = 0 }
+/"ignoredDeviceList"[ \t]*:[ \t]*\[/ { in_ign = 1; next }
+in_ign == 1 && /^[ \t]*\][ \t]*,?[ \t]*$/ { in_ign = 0; next }
+in_ign == 1 {
+    low = tolower($0)
+    if (index(low, "\"0x12d1:") > 0 || index(low, "\"0x339b:") > 0) c++
+}
+END { print c+0 }
+' "$TMP_SI")
 SI_HITS=$(awk '
 BEGIN {
     in_ign = 0
@@ -312,12 +342,13 @@ MAX_SI_LINES=$((ORIG_SI_LINES + 15))
 
 if [ "$NEW_SI_SIZE" -lt "$ORIG_SI_SIZE" ] || [ "$NEW_SI_LINES" -lt "$ORIG_SI_LINES" ] \
    || [ "$NEW_SI_LINES" -gt "$MAX_SI_LINES" ] || [ "$NEW_SI_CMTS" != "$ORIG_SI_CMTS" ] \
+   || [ "$NEW_HICAR_RULES" != "$ORIG_HICAR_RULES" ] \
    || [ "$SI_HITS" != "15" ]; then
-    echo "ABORT: smartphone_integrator.json pre-write check FAILED (sz=$NEW_SI_SIZE/$ORIG_SI_SIZE lines=$NEW_SI_LINES/$ORIG_SI_LINES cmts=$NEW_SI_CMTS/$ORIG_SI_CMTS hits=$SI_HITS/15)"
+    echo "ABORT: smartphone_integrator.json pre-write check FAILED (sz=$NEW_SI_SIZE/$ORIG_SI_SIZE lines=$NEW_SI_LINES/$ORIG_SI_LINES cmts=$NEW_SI_CMTS/$ORIG_SI_CMTS hicar=$NEW_HICAR_RULES/$ORIG_HICAR_RULES hits=$SI_HITS/15)"
     rm -f "$TMP_SI"
     exit 1
 fi
-echo "[VERIFY OK] smartphone_integrator.json validated (lines=$ORIG_SI_LINES->$NEW_SI_LINES, ##_comments=$NEW_SI_CMTS, rules=15/15, apple_0x05ac=untouched)"
+echo "[VERIFY OK] smartphone_integrator.json validated (lines=$ORIG_SI_LINES->$NEW_SI_LINES, ##_comments=$NEW_SI_CMTS, rules=15/15, hicar_rules=$NEW_HICAR_RULES preserved, apple_0x05ac=untouched)"
 
 # ----------------------------------------------------------------
 # Step 3: Prepare independent non-conflicting bundles.properties slot
@@ -472,16 +503,17 @@ echo "[VERIFY OK] bundles.properties slot $BID validated (total Bundle.* lines=$
 #         (avoids ETXTBSY or stale watchdog race during upgrade)
 # ----------------------------------------------------------------
 STOPPED_ANY=0
-if [ -f /tmp/iccoa_root_sup.pid ]; then
-    SPID=$(read_pid_file /tmp/iccoa_root_sup.pid)
+if [ "$SKIP_STOP" != "1" ]; then
+if [ -f "$TMP_ROOT/iccoa_root_sup.pid" ]; then
+    SPID=$(read_pid_file "$TMP_ROOT/iccoa_root_sup.pid")
     if [ -n "$SPID" ] && [ "$SPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$SPID" ]; then
         echo "[STOP] Gracefully stopping existing root supervisor (pid=$SPID)"
         kill -TERM "$SPID" 2>/dev/null
         STOPPED_ANY=1
     fi
 fi
-if [ -f /tmp/iccoa_daemon.pid ]; then
-    DPID=$(read_pid_file /tmp/iccoa_daemon.pid)
+if [ -f "$TMP_ROOT/iccoa_daemon.pid" ]; then
+    DPID=$(read_pid_file "$TMP_ROOT/iccoa_daemon.pid")
     if [ -n "$DPID" ] && [ "$DPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$DPID" ]; then
         echo "[STOP] Gracefully stopping existing touareg_iccoacd (pid=$DPID)"
         kill -TERM "$DPID" 2>/dev/null
@@ -493,14 +525,14 @@ if command -v slay >/dev/null 2>&1; then
 fi
 if [ "$STOPPED_ANY" = "1" ]; then
     sleep 2
-    if [ -f /tmp/iccoa_root_sup.pid ]; then
-        SPID=$(read_pid_file /tmp/iccoa_root_sup.pid)
+    if [ -f "$TMP_ROOT/iccoa_root_sup.pid" ]; then
+        SPID=$(read_pid_file "$TMP_ROOT/iccoa_root_sup.pid")
         if [ -n "$SPID" ] && [ "$SPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$SPID" ]; then
             kill -KILL "$SPID" 2>/dev/null
         fi
     fi
-    if [ -f /tmp/iccoa_daemon.pid ]; then
-        DPID=$(read_pid_file /tmp/iccoa_daemon.pid)
+    if [ -f "$TMP_ROOT/iccoa_daemon.pid" ]; then
+        DPID=$(read_pid_file "$TMP_ROOT/iccoa_daemon.pid")
         if [ -n "$DPID" ] && [ "$DPID" -gt 1 ] 2>/dev/null && [ -d "/proc/$DPID" ]; then
             kill -KILL "$DPID" 2>/dev/null
         fi
@@ -509,7 +541,8 @@ if [ "$STOPPED_ANY" = "1" ]; then
         slay -f touareg_iccoacd 2>/dev/null
     fi
 fi
-rm -f /tmp/iccoa_root_sup.pid /tmp/iccoa_daemon.pid
+rm -f "$TMP_ROOT/iccoa_root_sup.pid" "$TMP_ROOT/iccoa_daemon.pid"
+fi
 
 # ----------------------------------------------------------------
 # Step 5: Brief NOR Flash write to /mnt/system (skip if already identical)
@@ -521,17 +554,21 @@ fi
 
 if [ "$SI_UNCHANGED" = "1" ]; then
     rm -f "$TMP_SI"
-    echo "[UNCHANGED] $SI_JSON already contains all 15 ICCOA multi-brand rules (/mnt/system untouched)"
+    echo "[UNCHANGED] $SI_JSON already contains all 15 ICCOA multi-brand rules ($SYS_ROOT untouched)"
 else
-    mount -uw /mnt/system || {
-        rm -f "$TMP_SI" "$TMP_BP"
-        echo "ABORT: mount -uw /mnt/system failed"
-        exit 1
-    }
+    if [ "$SKIP_MOUNT" != "1" ]; then
+        mount -uw "$SYS_ROOT" || {
+            rm -f "$TMP_SI" "$TMP_BP"
+            echo "ABORT: mount -uw $SYS_ROOT failed"
+            exit 1
+        }
+    fi
     cp "$TMP_SI" "$SI_JSON.new" && chmod 644 "$SI_JSON.new" && mv -f "$SI_JSON.new" "$SI_JSON"
     SI_RC=$?
-    sync
-    mount -ur /mnt/system 2>/dev/null
+    if [ "$SKIP_MOUNT" != "1" ]; then
+        sync
+        mount -ur "$SYS_ROOT" 2>/dev/null
+    fi
     rm -f "$TMP_SI"
 
     if [ "$SI_RC" -ne 0 ] || [ "$(get_size "$SI_JSON")" != "$NEW_SI_SIZE" ]; then
@@ -539,35 +576,56 @@ else
         rm -f "$TMP_BP"
         exit 1
     fi
-    echo "[INSTALLED] $SI_JSON ($NEW_SI_SIZE B, /mnt/system remounted RO)"
+    echo "[INSTALLED] $SI_JSON ($NEW_SI_SIZE B, $SYS_ROOT remounted RO)"
 fi
 
 # ----------------------------------------------------------------
 # Step 6: Write binary, JAR, helper scripts & bundles.properties to /mnt/app
 # ----------------------------------------------------------------
-mount -uw /mnt/app || {
-    rm -f "$TMP_BP"
-    echo "ABORT: mount -uw /mnt/app failed"
-    exit 1
-}
+if [ "$SKIP_MOUNT" != "1" ]; then
+    mount -uw "$APP_ROOT" || {
+        rm -f "$TMP_BP"
+        echo "ABORT: mount -uw $APP_ROOT failed"
+        exit 1
+    }
+fi
 mkdir -p "$APP_DIR" "$JARS_DIR"
 
 cp "$JAR_SRC" "$JARS_DIR/$JAR_NAME.new" && chmod 644 "$JARS_DIR/$JAR_NAME.new" && mv -f "$JARS_DIR/$JAR_NAME.new" "$JARS_DIR/$JAR_NAME"
 if [ "$(get_size "$JARS_DIR/$JAR_NAME")" != "$JAR_SIZE" ]; then
     rm -f "$TMP_BP"
-    sync
-    mount -ur /mnt/app 2>/dev/null
+    if [ "$SKIP_MOUNT" != "1" ]; then
+        sync
+        mount -ur "$APP_ROOT" 2>/dev/null
+    fi
     echo "ABORT: installed $JAR_NAME size mismatch"
     exit 1
 fi
 echo "[INSTALLED] $JARS_DIR/$JAR_NAME ($JAR_SIZE B)"
 
 if [ -n "$BIN_SRC" ]; then
-    cp "$BIN_SRC" "$APP_DIR/$BIN_NAME.new" && chmod 755 "$APP_DIR/$BIN_NAME.new" && mv -f "$APP_DIR/$BIN_NAME.new" "$APP_DIR/$BIN_NAME"
+    rm -f "$APP_DIR/$BIN_NAME.new" 2>/dev/null
+    cp "$BIN_SRC" "$APP_DIR/$BIN_NAME.new" && chmod 755 "$APP_DIR/$BIN_NAME.new"
+    if [ $? -ne 0 ] || [ "$(get_size "$APP_DIR/$BIN_NAME.new")" != "$BIN_SIZE" ]; then
+        rm -f "$APP_DIR/$BIN_NAME.new" "$TMP_BP"
+        if [ "$SKIP_MOUNT" != "1" ]; then
+            sync
+            mount -ur "$APP_ROOT" 2>/dev/null
+        fi
+        echo "ABORT: staged $BIN_NAME copy/size mismatch"
+        exit 1
+    fi
+    # Guard against QNX ETXTBSY: try atomic rename first, then unlink busy target and rename
+    if ! mv -f "$APP_DIR/$BIN_NAME.new" "$APP_DIR/$BIN_NAME" 2>/dev/null; then
+        rm -f "$APP_DIR/$BIN_NAME" 2>/dev/null
+        mv -f "$APP_DIR/$BIN_NAME.new" "$APP_DIR/$BIN_NAME"
+    fi
     if [ "$(get_size "$APP_DIR/$BIN_NAME")" != "$BIN_SIZE" ]; then
-        rm -f "$TMP_BP"
-        sync
-        mount -ur /mnt/app 2>/dev/null
+        rm -f "$APP_DIR/$BIN_NAME.new" "$TMP_BP"
+        if [ "$SKIP_MOUNT" != "1" ]; then
+            sync
+            mount -ur "$APP_ROOT" 2>/dev/null
+        fi
         echo "ABORT: installed $BIN_NAME size mismatch"
         exit 1
     fi
@@ -593,14 +651,31 @@ fi
 cp "$TMP_BP" "$BP_FILE.new" && chmod 644 "$BP_FILE.new" && mv -f "$BP_FILE.new" "$BP_FILE"
 BP_RC=$?
 rm -f "$TMP_BP"
-rm -f "$APP_DIR/disable" /tmp/iccoa_stop /tmp/iccoa_touch_off
+rm -f "$APP_DIR/disable" "$TMP_ROOT/iccoa_stop" "$TMP_ROOT/iccoa_touch_off"
 
-sync
-mount -ur /mnt/app 2>/dev/null
+if [ "$SKIP_MOUNT" != "1" ]; then
+    sync
+    mount -ur "$APP_ROOT" 2>/dev/null
+fi
 
 if [ "$BP_RC" -ne 0 ]; then
     echo "ABORT: failed writing $BP_FILE (original backup preserved at $BP_ORIG)"
     exit 1
+fi
+
+if [ -n "$BIN_SRC" ] && [ "$SKIP_EXEC" != "1" ] && [ "$SKIP_MOUNT" != "1" ]; then
+    VER_OUT=$(LD_LIBRARY_PATH="/mnt/app/armle/lib:/mnt/app/armle/usr/lib:/eso/lib:/lib:/usr/lib" "$APP_DIR/$BIN_NAME" --version 2>&1)
+    VER_RC=$?
+    case "$VER_OUT" in
+        *"$EXPECTED_VER"*)
+            VER_L1=$(echo "$VER_OUT" | awk 'NR==1 {print $0}')
+            echo "[VERIFY OK] Installed $BIN_NAME --version matched $EXPECTED_VER ($VER_L1)"
+            ;;
+        *)
+            echo "ABORT: installed $APP_DIR/$BIN_NAME --version check FAILED (rc=$VER_RC expected='*$EXPECTED_VER*' got='${VER_OUT:-empty}')"
+            exit 1
+            ;;
+    esac
 fi
 
 # ----------------------------------------------------------------
@@ -610,8 +685,8 @@ MODKIT_STATUS="skipped"
 if [ -n "$MODKIT_SRC" ]; then
     if [ -d "$MODKIT_MODS_DIR" ]; then
         mkdir -p "$MODKIT_PERSIST_DIR" 2>/dev/null
-        if [ ! -d "$MODKIT_PERSIST_DIR" ]; then
-            mount -uw /mnt/ota 2>/dev/null
+        if [ ! -d "$MODKIT_PERSIST_DIR" ] && [ "$SKIP_MOUNT" != "1" ]; then
+            mount -uw "$OTA_ROOT" 2>/dev/null
             mkdir -p "$MODKIT_PERSIST_DIR"
         fi
         if [ ! -d "$MODKIT_PERSIST_DIR" ]; then
@@ -623,7 +698,7 @@ if [ -n "$MODKIT_SRC" ]; then
             echo "ABORT: installed $MODKIT_PERSIST_DST size mismatch or empty"
             exit 1
         fi
-        sync
+        [ "$SKIP_MOUNT" != "1" ] && sync
         MODKIT_STATUS="installed ($MODKIT_PERSIST_DST, $MODKIT_SIZE B)"
         echo "[INSTALLED] $MODKIT_PERSIST_DST ($MODKIT_SIZE B, mode 755)"
     else
@@ -636,10 +711,12 @@ else
 fi
 
 echo "================================================================"
-echo " INSTALL_OK: Touareg ICCOA CarLink v1.9.2 READY (OSGi slot $BID)"
+echo " INSTALL_OK: Touareg ICCOA CarLink v1.9.3 READY (OSGi slot $BID)"
 echo " - Root Auto  : $MODKIT_STATUS"
-echo " - Audio/Call : 3-bus parallel mix + Mode A MPL8/167+MIC6 + stuck-112/ms_ent=0 self-heal + late-BT HFP guard"
-echo " - Multi-Brand: Samsung/Xiaomi/OPPO/OnePlus/Realme/vivo/Honor/Meizu/ZTE/Lenovo (15 rules)"
+echo " - HiCar Coex : 0x12D1/0x339B strictly ignored (zero-intrusion) + icon_on_mirrorlink bypass + VWHicarBridge untouched"
+echo " - Cluster V2 : /cluster_h264_shm (2,097,184 B) stretch_fill full-width + keep_video_in_bg=1"
+echo " - Audio/Call : 3-bus parallel mix + stuck-112/ms_ent=0 self-heal + late-BT HFP guard + /audio/force_release"
+echo " - Multi-Brand: Samsung/Xiaomi/OPPO/OnePlus/Realme/vivo/New-Honor/Meizu/ZTE/Lenovo (15 rules)"
 echo " - CarPlay    : 0x05AC untouched; wired+wireless (/tmp/cl_status + DSICarplay + ASL 30s retry) yield active"
 echo " - Persist dir: $PERSIST_DIR (700 root:root)"
 echo " - Backups    : $SI_ORIG & $BP_ORIG"
@@ -653,5 +730,5 @@ if [ "$NO_REBOOT" = "0" ]; then
     echo gem-reset > /dev/ooc/system
 else
     echo "NOTE: --no-reboot specified. Please reboot head unit (echo gem-reset > /dev/ooc/system)"
-    echo "      to activate Touareg ICCOA CarLink v1.9.2 and ModKit root Persist autostart."
+    echo "      to activate Touareg ICCOA CarLink v1.9.3 and ModKit root Persist autostart."
 fi

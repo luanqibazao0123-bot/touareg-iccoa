@@ -429,7 +429,7 @@ public final class IccoaBridgeTest {
             check(host.getSpiConnState() == 2, "spiConnState == 2");
 
             String snap1 = readText(stateFile);
-            check(snap1.indexOf("version=1.9.2\n") >= 0, "state snapshot version=1.9.2");
+            check(snap1.indexOf("version=1.9.3\n") >= 0, "state snapshot version=1.9.3");
             check(snap1.indexOf("real_carplay_busy=true\n") >= 0, "state snapshot real_carplay_busy=true");
             check(snap1.indexOf("real_carplay_src=spi_accessor\n") >= 0, "state snapshot real_carplay_src=spi_accessor");
             check(snap1.indexOf("spi_conn_state=2\n") >= 0, "state snapshot spi_conn_state=2");
@@ -1504,6 +1504,19 @@ public final class IccoaBridgeTest {
             check(!secondMasked && ((Integer) swapArgs[0]).intValue() == 0x0E && hider.getSwapMaskCount() == 1,
                 "second mask pass is strictly idempotent");
 
+            // 2c-0. v1.9.3 HiCar coexistence: virtual HiCar device 9003 MUST NOT falsely trigger real CarPlay busy!
+            Object[] hicarConnArgs = new Object[] {
+                new Integer(CarlifeNativeHost.HICAR_VIRTUAL_DEVICE_ID),
+                new Integer(CarlifeNativeHost.DEVICECONNECTIONSTATE_CONNECTED),
+                new Integer(32), new Integer(1)
+            };
+            Object retHicarConn = spiHandler.invoke(null, mBefore, new Object[] {
+                MirrorLinkHider.DSI_SPI_LISTENER_CLS, new Integer(0),
+                new Integer(Utils.MID_UPDATE_CONN_STATE), hicarConnArgs
+            });
+            check(Boolean.TRUE.equals(retHicarConn), "HiCar 9003 updateDeviceConnectionState returns TRUE");
+            check(!host.isRealDeviceBusy(), "HiCar virtual device 9003 MUST NOT set realDeviceBusy=true");
+
             // 2c. Real CarPlay updateDeviceConnectionState still works 100% identically
             Object[] cpConnArgs = new Object[] {
                 new Integer(1), new Integer(CarlifeNativeHost.DEVICECONNECTIONSTATE_STARTED),
@@ -1518,7 +1531,7 @@ public final class IccoaBridgeTest {
                 && "spi_listener".equals(host.getRealBusySource()),
                 "CarlifeNativeHost real CarPlay detection via SpiListenerInterceptor preserved zero-regression");
 
-            // 3. Full TouchProbeManager state snapshot includes version=1.6 + mirrorlink_hide and stays < 1600 B
+            // 3. Full TouchProbeManager state snapshot includes version=1.9.3 + mirrorlink_hide and stays < 1600 B
             TouchZoneFilter filter = new TouchZoneFilter(td.getPath());
             SteeringKeyBridge keyBridge = new SteeringKeyBridge(null, hmiProbe, host, filter, udp, 0L);
             IccoaSupervisor sup = new IccoaSupervisor();
@@ -1529,7 +1542,7 @@ public final class IccoaBridgeTest {
 
             String fullSnap = readText(stateFile);
             int fullLen = fullSnap.getBytes("UTF-8").length;
-            check(fullSnap.indexOf("version=1.9.2\n") >= 0, "full snapshot reports version=1.9.2");
+            check(fullSnap.indexOf("version=1.9.3\n") >= 0, "full snapshot reports version=1.9.3");
             check(fullSnap.indexOf("mirrorlink_hide=ok(p=1,f=1,s=1,a=1,g=1,m=0,rb=0,mk=1)\n") >= 0,
                 "full snapshot exports compact mirrorlink_hide summary, got:\n" + fullSnap);
             check(fullLen < 1600, "full state snapshot MUST remain < 1600 B (got " + fullLen + " B)");
@@ -1576,9 +1589,41 @@ public final class IccoaBridgeTest {
                 && SmartPhoneIntegrationGlobalProperyAccessor.mirrorlinkSWaP,
                 "bypass valve leaves SPIAccessor MirrorLink flags untouched");
 
-            // Case B: Runtime creation of /tmp/iccoa_show_mirrorlink skips rebound & SWaP masking
+            // Case A2 (v1.9.3 HiCar icon coexistence): /mnt/app/eso/bin/apps/touareg_hicar/icon_on_mirrorlink
+            // exists BEFORE install -> full bypass so CarPlay + ICCOA + HiCar 3 icons display together!
             bypassFile.delete();
-            MirrorLinkHider hRuntime = new MirrorLinkHider(ctx, td.getPath());
+            File hicarIconFlag = new File(td, "icon_on_mirrorlink");
+            writeText(hicarIconFlag, "1");
+            MirrorLinkHider hHicarIcon = new MirrorLinkHider(ctx, td.getPath(), hicarIconFlag.getPath());
+            hHicarIcon.install(IccoaBridgeTest.class.getClassLoader());
+            check(hHicarIcon.isBypassed(), "isBypassed() true when icon_on_mirrorlink exists");
+            check(hicarIconFlag.getPath().equals(hHicarIcon.getBypassPath()),
+                "getBypassPath() returns icon_on_mirrorlink path");
+            check("bypassed".equals(hHicarIcon.getStatusSummary()), "status == bypassed for icon_on_mirrorlink");
+            check(propMgr.callCount == 0 && cfgMgr.setCount == 0 && cfgMgr.addCount == 0 && dsiProxy.addCount == 0,
+                "icon_on_mirrorlink bypass skips all ASL/FF/DSI mutations");
+            check(SmartPhoneIntegrationGlobalProperyAccessor.mirrorlinkDIAG
+                && SmartPhoneIntegrationGlobalProperyAccessor.mirrorlinkSWaP,
+                "icon_on_mirrorlink bypass leaves SPIAccessor MirrorLink flags untouched");
+            Object[] iconSwapArgs = new Object[] { new Integer(0x0F), new Integer(1) };
+            check(!hHicarIcon.maskSwapStatusArgs(iconSwapArgs, "spi_listener")
+                && ((Integer) iconSwapArgs[0]).intValue() == 0x0F,
+                "icon_on_mirrorlink bypass leaves updateSWaPStatus bit 0 unmasked");
+            hicarIconFlag.delete();
+
+            // Case A3 (v1.9.3): /tmp/hicar_show_mirrorlink exists BEFORE install -> full bypass
+            File hicarTmpFlag = new File(td, MirrorLinkHider.HICAR_TMP_SHOW_FLAG_NAME);
+            writeText(hicarTmpFlag, "1");
+            MirrorLinkHider hHicarTmp = new MirrorLinkHider(ctx, td.getPath(), hicarIconFlag.getPath());
+            hHicarTmp.install(IccoaBridgeTest.class.getClassLoader());
+            check(hHicarTmp.isBypassed(), "isBypassed() true when hicar_show_mirrorlink exists");
+            check("bypassed".equals(hHicarTmp.getStatusSummary()), "status == bypassed for hicar_show_mirrorlink");
+            check(propMgr.callCount == 0 && cfgMgr.setCount == 0 && cfgMgr.addCount == 0 && dsiProxy.addCount == 0,
+                "hicar_show_mirrorlink bypass skips all ASL/FF/DSI mutations");
+            hicarTmpFlag.delete();
+
+            // Case B: Runtime creation of /tmp/iccoa_show_mirrorlink skips rebound & SWaP masking
+            MirrorLinkHider hRuntime = new MirrorLinkHider(ctx, td.getPath(), hicarIconFlag.getPath());
             hRuntime.install(IccoaBridgeTest.class.getClassLoader());
             check(hRuntime.isFfGuardInstalled() && hRuntime.isSwapMaskInstalled(), "installed cleanly without bypass");
 
@@ -1596,8 +1641,22 @@ public final class IccoaBridgeTest {
 
             hRuntime.poll(System.currentTimeMillis() + 3000L);
             check("bypassed".equals(hRuntime.getStatusSummary()), "runtime bypass reflected in status summary");
-            hRuntime.stop();
             bypassFile.delete();
+
+            // Case B2 (v1.9.3): Runtime creation of icon_on_mirrorlink also skips rebound & SWaP masking
+            writeText(hicarIconFlag, "1");
+            propMgr.boolValues.put(new Integer(MirrorLinkHider.ASL_PROP_MIRROR_LINK), Boolean.TRUE);
+            cfgMgr.fireFeatureFlag(MirrorLinkHider.FEAT_IS_MIRROR_LINK, true);
+            check(Boolean.TRUE.equals(propMgr.getBool(MirrorLinkHider.ASL_PROP_MIRROR_LINK)),
+                "runtime icon_on_mirrorlink skips FF 182 rebound suppression");
+            Object[] swapArgs2 = new Object[] { new Integer(0x0F), new Integer(1) };
+            dsiProxy.dispatchListenerBefore(Utils.MID_UPDATE_SWAP_STATUS, swapArgs2);
+            check(((Integer) swapArgs2[0]).intValue() == 0x0F && hRuntime.getSwapMaskCount() == 0,
+                "runtime icon_on_mirrorlink leaves updateSWaPStatus bit 0 unmasked");
+            hRuntime.poll(System.currentTimeMillis() + 6000L);
+            check("bypassed".equals(hRuntime.getStatusSummary()), "runtime icon_on_mirrorlink reflected in status summary");
+            hRuntime.stop();
+            hicarIconFlag.delete();
 
             // Case C: Reflection exceptions on ASL/FF/DSI/DIAG must NEVER crash and must isolate working points + throttle logs
             SmartPhoneIntegrationGlobalProperyAccessor.reset();

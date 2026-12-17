@@ -70,6 +70,7 @@ typedef struct iccoa_crypto_ctx {
     iccoa_peer_record_t  peers[ICCOA_MAX_PEERS];
     size_t               peer_count;
     int32_t              last_peer_idx;    /* -1 if none */
+    uint64_t             peers_gen;        /* Incremented on load/save/delete for BLE trusted_ids sync */
 } iccoa_crypto_ctx_t;
 
 /* ============================================================================
@@ -97,6 +98,13 @@ int  iccoa_crypto_save_peer(iccoa_crypto_ctx_t *ctx,
                             const char *model);
 int  iccoa_crypto_delete_peer(iccoa_crypto_ctx_t *ctx,
                               const uint8_t *device_id, size_t device_id_len);
+
+/* Read-only export of all paired peer device_id strings (up to max_ids / ICCOA_MAX_PEERS)
+ * for BLE trusted_ids fast auto-reconnect sync; returns number of IDs written. */
+size_t   iccoa_crypto_list_peer_ids(const iccoa_crypto_ctx_t *ctx,
+                                    char out_ids[][64],
+                                    size_t max_ids);
+uint64_t iccoa_crypto_get_peers_gen(const iccoa_crypto_ctx_t *ctx);
 
 /* ============================================================================
  * 2. Low-Level Primitives (P-256, PIN HMAC, ECDSA DER, ECDH, HKDF, AES-GCM)

@@ -185,8 +185,13 @@ const char *iccoa_err_str(int err);
 #define ICCOA_DEFAULT_RTSP_DELAY_MS 800u
 
 /* Daemon release version */
-#define ICCOA_DAEMON_VERSION        "1.9.2"
+#define ICCOA_DAEMON_VERSION        "2.0.8"
+#define ICCOA_VERSION               ICCOA_DAEMON_VERSION
 #define ICCOA_VERSION_STR           ICCOA_DAEMON_VERSION
+
+/* Wireless pairing 6-digit numeric PIN default & optional override filename under persist_dir */
+#define ICCOA_DEFAULT_WIFI_PIN      "123456"
+#define ICCOA_WIFI_PIN_FILENAME     "wifi_pin.txt"
 
 /* QNX 6.6 paths (note: /tmp is RAMFS with no mkdir/rename; persist on /mnt/persist_new) */
 #define ICCOA_DEFAULT_PERSIST_DIR   "/mnt/persist_new/vw_iccoa"
@@ -250,6 +255,7 @@ const char *iccoa_err_str(int err);
 #define ICCOA_HEARTBEAT_INTERVAL_MS 2000u
 #define ICCOA_CONNECT_TIMEOUT_MS    10000u
 #define ICCOA_USB_IDLE_TIMEOUT_MS   12000u
+#define ICCOA_BLE_HANDSHAKE_TO_MS   40000u /* > 30s S26U BLE/Wi-Fi join timeout */
 
 /* ============================================================================
  * Global Configuration Structure
@@ -261,6 +267,7 @@ typedef struct iccoa_config {
     char     model_id[16];        /* 8 chars, default "00000000" */
     char     short_name[32];      /* UTF-8 display name (truncated to <=16B in AOA serial) */
     char     usb_pin[16];         /* Base64(car_id_bytes[0..5]) -> 8 ASCII chars + NUL */
+    char     wifi_pin[16];        /* 6-digit numeric wireless pairing PIN, default "123456" */
     char     proto_ver[16];       /* e.g. "1.5" */
     char     vendor_data[8];      /* up to 4 hex chars, default "0000" */
     char     sdk_version[64];     /* reported in GetUCarConfigResponse.sdkVersion */
@@ -288,6 +295,8 @@ typedef struct iccoa_config {
 
 void iccoa_config_init_defaults(iccoa_config_t *cfg);
 void iccoa_config_set_car_id(iccoa_config_t *cfg, const uint8_t car_id_6b[6]);
+bool iccoa_wifi_pin_is_valid(const char *pin);
+bool iccoa_config_load_wifi_pin_file(iccoa_config_t *cfg, const char *path);
 int  iccoa_config_format_screen_info(const iccoa_config_t *cfg, char *out, size_t out_size);
 int  iccoa_config_format_aoa_serial(const iccoa_config_t *cfg, char *out, size_t out_size);
 

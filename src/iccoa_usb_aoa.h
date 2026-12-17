@@ -11,9 +11,9 @@
  *   - DMA memory     : mandatory usbd_alloc() / usbd_alloc_urb(NULL)
  *   - STALL recovery : automatic usbd_reset_pipe()
  *   - Worker prio    : 16 (reader/writer threads)
- *   - Safe filtering : recognizes Samsung 0x04E8 + Google/OPPO/OnePlus/Xiaomi/vivo/Meizu,
+ *   - Safe filtering : recognizes Samsung 0x04E8 + Google/OPPO/OnePlus/Realme/Xiaomi/vivo/Meizu/New-Honor/ZTE/Lenovo,
  *                      NEVER probes or attaches Apple (0x05AC) (passive zero-intrusion tracking only),
- *                      Hubs (0x09), or pure Mass Storage (0x08)!
+ *                      Huawei HiCar (0x12D1), Honor HiCar (0x339B), Hubs (0x09), or pure Mass Storage (0x08)!
  *   - AOA interface  : claims ONLY bInterfaceClass=0xFF / SubClass=0xFF / Protocol=0x00
  *                      (Interface 0) on 0x18D1:0x2D00/2D01/2D04/2D05 (never steals ADB MI_01!).
  */
@@ -93,8 +93,15 @@ extern "C" {
 /* Passive zero-intrusion Apple (0x05AC) device tracking capacity */
 #define ICCOA_USB_APPLE_MAX_DEVS       8u
 
-/* Known Android phone USB VIDs (never includes Apple 0x05AC!) */
+/* Strictly ignored USB VIDs (NEVER usbd_attach, NEVER send AOA 51/52/53!):
+ *   - 0x05AC : Apple CarPlay (passive zero-intrusion tracking only)
+ *   - 0x12D1 : Huawei HiCar (coexistence: handled exclusively by touareg_hicard)
+ *   - 0x339B : Honor HiCar (coexistence: handled exclusively by touareg_hicard) */
 #define ICCOA_USB_VID_APPLE          0x05ACu
+#define ICCOA_USB_VID_HUAWEI         0x12D1u
+#define ICCOA_USB_VID_HONOR_HICAR    0x339Bu
+
+/* Known ICCOA Android phone USB VIDs (strictly excludes Apple 0x05AC & HiCar 0x12D1/0x339B!) */
 #define ICCOA_USB_VID_OPPO           0x22D9u
 #define ICCOA_USB_VID_ONEPLUS        0x2A70u
 #define ICCOA_USB_VID_REALME         0x2AE5u
@@ -102,7 +109,6 @@ extern "C" {
 #define ICCOA_USB_VID_VIVO           0x2D95u
 #define ICCOA_USB_VID_MEIZU          0x2A45u
 #define ICCOA_USB_VID_HTC            0x0BB4u
-#define ICCOA_USB_VID_HUAWEI         0x12D1u
 #define ICCOA_USB_VID_HONOR          0x29A9u
 #define ICCOA_USB_VID_HONOR_NEW      0x351Du
 #define ICCOA_USB_VID_ZTE            0x19D2u
@@ -146,13 +152,19 @@ extern "C" {
  * (0x18D1:0x2D00/2D01/2D04/2D05). */
 bool iccoa_usb_is_aoa_device(uint16_t vid, uint16_t pid);
 
-/* Returns true if VID is a known Android smartphone vendor (incl. Samsung 0x04E8). */
+/* Returns true if VID is strictly ignored at Apple-grade zero-intrusion level
+ * (Apple CarPlay 0x05AC, Huawei HiCar 0x12D1, Honor HiCar 0x339B):
+ * NEVER usbd_attach()-ed and NEVER probed with AOA 51/52/53! */
+bool iccoa_usb_is_strictly_ignored_vid(uint16_t vid);
+
+/* Returns true if VID is a known ICCOA Android smartphone vendor (incl. Samsung 0x04E8;
+ * strictly excludes Apple 0x05AC, Huawei 0x12D1, and Honor HiCar 0x339B). */
 bool iccoa_usb_is_supported_phone_vid(uint16_t vid);
 
 /* Returns true if the enumerated USB device should be probed with AOA 51/52/53.
- * Strictly rejects Apple (0x05AC), USB Hubs (class 0x09), already-AOA devices,
- * and pure Mass Storage devices (every interface has bInterfaceClass == 0x08,
- * e.g. Samsung T7 SSD / USB flash drives). */
+ * Strictly rejects Apple (0x05AC), Huawei HiCar (0x12D1), Honor HiCar (0x339B),
+ * USB Hubs (class 0x09), already-AOA devices, and pure Mass Storage devices
+ * (every interface has bInterfaceClass == 0x08, e.g. Samsung T7 SSD / USB flash drives). */
 bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
                                 uint8_t dev_class,
                                 const uint8_t *iface_classes, size_t num_ifaces);

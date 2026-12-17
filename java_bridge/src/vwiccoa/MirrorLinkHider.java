@@ -20,8 +20,12 @@ import org.osgi.framework.ServiceReference;
  *   - ConfigurationManagerDiag.addFeatureFlagValueChangeReceiver(182): re-applies on late Adaptation
  *   - DSISmartphoneIntegrationListener.updateSWaPStatus bit 0 mask (collaborates with CarlifeNativeHost)
  *
- * Safety escape valve:
- *   - Drop /tmp/iccoa_show_mirrorlink to bypass all suppression without reflashing.
+ * Safety escape valve & HiCar icon-slot coexistence (v1.9.3):
+ *   - Automatically bypasses all MirrorLink suppression whenever ANY of the following exists:
+ *       1. /mnt/app/eso/bin/apps/touareg_hicar/icon_on_mirrorlink (HiCar icon mounted on MirrorLink slot)
+ *       2. /tmp/iccoa_show_mirrorlink
+ *       3. /tmp/hicar_show_mirrorlink
+ *     ensuring CarPlay + ICCOA + HUAWEI HiCar all appear simultaneously on App-Connect!
  */
 final class MirrorLinkHider {
     static final int ASL_PROP_MIRROR_LINK = 1610052;
@@ -29,6 +33,9 @@ final class MirrorLinkHider {
     static final int FEAT_IS_MIRROR_LINK = 182;
     static final String RT_IS_MIRROR_LINK = "ASL.Configuration.isMirrorLink";
     static final int SWAP_BIT_MIRRORLINK = 1; // bit 0 only; preserves bit 1 CarPlay, bit 2 GAL, bit 3 CarLife
+    static final String HICAR_ICON_ON_MIRRORLINK_PATH =
+        "/mnt/app/eso/bin/apps/touareg_hicar/icon_on_mirrorlink";
+    static final String HICAR_TMP_SHOW_FLAG_NAME = "hicar_show_mirrorlink";
 
     static final String SERVICE_MGR_CLS = "de.vw.mib.asl.framework.internal.framework.ServiceManager";
     static final String ASL_PROP_MGR_SVC = "de.vw.mib.asl.ASLPropertyManager";
@@ -50,6 +57,8 @@ final class MirrorLinkHider {
 
     private final BundleContext ctx;
     private final File bypassFlag;
+    private final File hicarTmpBypassFlag;
+    private final File hicarIconFlag;
 
     private volatile ClassLoader lastHmiCl = null;
     private volatile boolean installed = false;
@@ -87,19 +96,43 @@ final class MirrorLinkHider {
     private int swapMaskLogCount = 0;
 
     MirrorLinkHider(BundleContext ctx, String tmpDir) {
+        this(ctx, tmpDir, HICAR_ICON_ON_MIRRORLINK_PATH);
+    }
+
+    MirrorLinkHider(BundleContext ctx, String tmpDir, String hicarIconFlagPath) {
+        String dir = (tmpDir != null) ? tmpDir : "/tmp";
         this.ctx = ctx;
-        this.bypassFlag = new File((tmpDir != null) ? tmpDir : "/tmp", "iccoa_show_mirrorlink");
+        this.bypassFlag = new File(dir, "iccoa_show_mirrorlink");
+        this.hicarTmpBypassFlag = new File(dir, HICAR_TMP_SHOW_FLAG_NAME);
+        this.hicarIconFlag = (hicarIconFlagPath != null && hicarIconFlagPath.length() > 0)
+            ? new File(hicarIconFlagPath) : null;
     }
 
     static int maskSwapStatus(int status) {
         return status & (~SWAP_BIT_MIRRORLINK);
     }
 
-    boolean isBypassed() {
-        boolean b = false;
+    String getBypassPath() {
         try {
-            b = bypassFlag.exists();
+            if (hicarIconFlag != null && hicarIconFlag.exists()) {
+                return hicarIconFlag.getPath();
+            }
         } catch (Throwable ignored) {}
+        try {
+            if (bypassFlag != null && bypassFlag.exists()) {
+                return bypassFlag.getPath();
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (hicarTmpBypassFlag != null && hicarTmpBypassFlag.exists()) {
+                return hicarTmpBypassFlag.getPath();
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    boolean isBypassed() {
+        boolean b = (getBypassPath() != null);
         bypassedCached = b;
         return b;
     }
@@ -145,10 +178,13 @@ final class MirrorLinkHider {
         stopped = false;
         lastHmiCl = (hmiCl != null) ? hmiCl : HmiReflect.resolveHmiClassLoader(ctx);
         lastBypassCheckMs = System.currentTimeMillis();
-        if (isBypassed()) {
-            ProbeLog.log("[ML_HIDE] Bypassed via " + bypassFlag.getPath());
+        String bp = getBypassPath();
+        if (bp != null) {
+            bypassedCached = true;
+            ProbeLog.log("[ML_HIDE] Bypassed via " + bp);
             return;
         }
+        bypassedCached = false;
         installed = true;
         applyHideNow(lastHmiCl, "init");
         installFeatureFlagGuard(lastHmiCl);
