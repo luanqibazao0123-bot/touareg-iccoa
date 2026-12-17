@@ -95,7 +95,7 @@ flowchart LR
 3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火；脚本内置**两段式**安装：先装有线基座，再自动升级到 v2.0.8 无线双模）；
 4. **拔盘生效**：提示更新完成 / 移除介质后拔出 U 盘即可使用（勿把刷机 U 盘长期插在车上；刷机日志自动记录在 U 盘 `Logs/VW_ICCOA_CarLink.log`）。
 
-> **无线使用前置条件**：v2.0.8 无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**（如 ORICO BTA-508 / 绿联 CM390 / TP-Link UB500 等，详见下方「无线适配」表格）；有线模式无需蓝牙棒，插线即用。
+> **无线使用前置条件**：v2.0.8 无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**（如 ORICO BTA-508 / 绿联 CM390 / TP-Link UB500 等，详见下方「无线适配」表格）；有线模式无需蓝牙棒，插线即用。无线 Wi-Fi 连接密码默认 **`123456`**（如手机提示手动输入 Wi-Fi 密码，请填 `123456`）。
 
 > **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_uninstall_usb_v2.0.8.zip)** 解压到 FAT32 U 盘插车刷一次即可恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
 

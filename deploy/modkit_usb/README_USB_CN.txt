@@ -23,6 +23,7 @@
 4. 连接安卓手机（v2.0.8 有线 + 无线双模）：
    - 有线：使用支持数据传输的 USB 线连接车机原厂数据 USB 口，打开手机自带车联（三星 CarLife+/CarLink、小米 CarWith、OPPO Car+、vivo Jovi InCar 等），首次按手机提示授权即可投屏。
    - 无线：将 Realtek RTL8761B 芯片蓝牙棒（USB VID:PID = 0BDA:8771，如 ORICO BTA-508 或 0xA725/0x877B/0xB85B 兼容棒）插入车机 USB 口；手机蓝牙靠近车机，车机通过蓝牙低功耗 0xFCFB "敲门" 自动把手机切到车机 bcm0 5GHz Wi-Fi 完成无线上车。
+   - 无线 Wi-Fi 连接密码：默认 123456（如手机提示手动输入 Wi-Fi 密码，请填 123456）。
    - 刷机日志自动保存在 U 盘 Logs/VW_ICCOA_CarLink.log 与 Logs/_ModKit_Update.log。
 
 【一键无损卸载（恢复原厂）】
