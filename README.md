@@ -99,13 +99,15 @@ flowchart LR
 
 ### 方式二（已有 SSH / Root Shell 的车友）：终端 `.tar` 安装或升级
 
-若车机已安装 `touareg-cn-carplay-mods`（自带按需无线 SSH `:2012`）或 `MH2p_SD_ModKit`，可直接下载 **`touareg_iccoa_v1.9.2.tar`** 拷至 U 盘或通过 SCP 传至 `/tmp/` 后执行：
+若车机已安装 `touareg-cn-carplay-mods`（自带按需无线 SSH `:2012`）或 `MH2p_SD_ModKit`，可直接下载 **`touareg_iccoa_v2.0.8.tar`** 拷至 U 盘或通过 SCP 传至 `/tmp/` 后执行：
 
 ```sh
 cd /tmp
-tar -xf /media/sd1/touareg_iccoa_v1.9.2.tar
-sh /tmp/touareg_iccoa_v1.9.2/install_iccoa.sh
+tar -xf /media/sd1/touareg_iccoa_v2.0.8.tar
+sh /tmp/touareg_iccoa_v2.0/install_v20_wireless.sh
 ```
+
+> **v2.0.8 无线双模升级**：`install_v20_wireless.sh` 会从有线 v1.9.x / v2.0.x 幂等升级到 v2.0.8 双模（自动追加 `0x0bda:0x8771` 蓝牙棒规则，100% 保留 `##` 注释与 Apple `0x05ac`）。升级前请先插好 Realtek RTL8761B（`0BDA:8771`）蓝牙棒；完整升级说明见 [Release v2.0.8](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.8)。
 
 安装脚本会自动完成：
 1. 首次备份原厂 `smartphone_integrator.json` 与 `bundles.properties` 至 `/mnt/persist_new/backup/`（永不覆盖原始备份）；
