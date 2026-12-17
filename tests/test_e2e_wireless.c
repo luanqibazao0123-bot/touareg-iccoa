@@ -1638,7 +1638,7 @@ static void test_suite_8_late_ap_config_ble_gate_and_usb_yield_release(void) {
     iccoa_wifi_ap_info_t ap_info;
     memset(&ap_info, 0, sizeof(ap_info));
     CHECK(iccoa_wifi_ap_refresh_info(ap, &ap_info) != ICCOA_OK);
-    bool ap_creds_ready = (ap_info.valid && ap_info.ssid[0] != '\0' && strlen(ap_info.psk) >= 8u);
+    bool ap_creds_ready = (ap_info.valid && ap_info.ssid[0] != '\0' && strlen(ap_info.psk) >= 6u);
     CHECK(ap_creds_ready == false);
 
     mock_hci_t mhci;
@@ -1661,7 +1661,7 @@ static void test_suite_8_late_ap_config_ble_gate_and_usb_yield_release(void) {
                  "channel=149\n"
                  "ignore_broadcast_ssid=0\n");
     CHECK(iccoa_wifi_ap_refresh_info(ap, &ap_info) == ICCOA_OK);
-    ap_creds_ready = (ap_info.valid && ap_info.ssid[0] != '\0' && strlen(ap_info.psk) >= 8u);
+    ap_creds_ready = (ap_info.valid && ap_info.ssid[0] != '\0' && strlen(ap_info.psk) >= 6u);
     CHECK(ap_creds_ready == true);
 
     iccoa_ble_wifi_creds_t wcreds;

@@ -317,7 +317,8 @@ int iccoa_wifi_ap_parse_conf_text(const char *text, iccoa_wifi_ap_info_t *out) {
                    out->iface, out->channel, (unsigned)out->freq_mhz);
     }
 
-    out->valid = (out->ssid[0] != '\0' && strlen(out->psk) >= 8u);
+    /* 就绪判定：SSID 非空且密码 >= 6 位（途锐 MIB3 出厂默认 123456 为 6 位，低于 WPA2 常规 8 位下限） */
+    out->valid = (out->ssid[0] != '\0' && strlen(out->psk) >= 6u);
     return out->valid ? ICCOA_OK : ICCOA_ERR_PROTO;
 }
 

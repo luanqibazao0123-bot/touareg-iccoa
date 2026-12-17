@@ -261,6 +261,10 @@ static void test_ap_config_parser(void) {
     CHECK(iccoa_wifi_ap_parse_conf_text("ssid=Short\nwpa_passphrase=1234\n", &info) == ICCOA_ERR_PROTO);
     CHECK(info.valid == false);
 
+    /* 6-digit factory default passphrase accepted (Touareg MIB3 default 123456) */
+    CHECK(iccoa_wifi_ap_parse_conf_text("ssid=Short\nwpa_passphrase=123456\n", &info) == ICCOA_OK);
+    CHECK(info.valid == true);
+
     /* Missing file safely keeps default 10.174.189.1 */
     CHECK(iccoa_wifi_ap_read_conf_file("build/test_wifi_tmp/nonexistent_ap.conf", &info) == ICCOA_ERR_NOT_FOUND);
     CHECK(strcmp(info.ip_addr, "10.174.189.1") == 0);
