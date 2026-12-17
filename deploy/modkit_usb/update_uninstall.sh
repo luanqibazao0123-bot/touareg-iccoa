@@ -1,5 +1,5 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p / QNX 6.6) ICCOA CarLink v1.9.2 - ModKit USB Update Uninstaller
+# Touareg CR7 (MH2p / QNX 6.6) ICCOA CarLink v2.0.8 - ModKit USB Update Uninstaller
 # Automatically executed by modkit_install.sh when Mods/VW_ICCOA_CarLink/uninstall.txt exists.
 # Restores smartphone_integrator.json, bundles.properties, removes VWICCOABridge.jar,
 # touareg_iccoacd, and /mnt/ota/modkit/Mods/VW_ICCOA_CarLink.
@@ -20,7 +20,7 @@ PAYLOAD_DIR="$UPDATE_DIR/payload"
 MOD_ROOT_DIR=$(cd "$UPDATE_DIR/.." 2>/dev/null && pwd)
 
 echo "================================================================"
-echo " Touareg ICCOA CarLink v1.9.2 - ModKit USB Uninstaller"
+echo " Touareg ICCOA CarLink v2.0.8 - ModKit USB Uninstaller"
 echo " RELEASE_VERSION : ${RELEASE_VERSION:-unknown}"
 echo " OEM / REGION    : ${OEM:-unknown} / ${REGION:-unknown}"
 echo "================================================================"
@@ -80,5 +80,5 @@ if [ "$RC" -ne 0 ]; then
     exit "$RC"
 fi
 
-echo "[USB UNINSTALL OK] VW_ICCOA_CarLink v1.9.2 cleanly removed; handing back to ModKit"
+echo "[USB UNINSTALL OK] VW_ICCOA_CarLink v2.0.8 cleanly removed; handing back to ModKit"
 exit 0

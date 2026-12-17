@@ -84,18 +84,20 @@ flowchart LR
 
 ## 快速安装（车机端）
 
-本项目在 **[Releases 页面](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v1.9.2)** 同时提供 **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）** 与 **SSH 手动安装包** 两种方式，均与原厂有线/无线 CarPlay 以及 `a78c7/touareg-cn-carplay-mods` 100% 独立共存：
+本项目在 **[Releases 页面](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.8)** 同时提供 **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）** 与 **SSH 手动安装包** 两种方式，均与原厂有线/无线 CarPlay 以及 `a78c7/touareg-cn-carplay-mods` 100% 独立共存：
 
 ### 方式一（推荐 · 纯原厂车也可直接刷）：单 U 盘免拆直刷
 
-下载 **[`touareg_iccoa_usb_v1.9.2.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v1.9.2/touareg_iccoa_usb_v1.9.2.zip)**（已内置上游开源 `LawPaul/MH2p_SD_ModKit` 引导框架 + ICCOA v1.9.2 全套程序与 `root` 开机自启守护，无需先装任何其他项目，也无需 SSH）：
+下载 **[`touareg_iccoa_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_usb_v2.0.8.zip)**（已内置上游开源 `LawPaul/MH2p_SD_ModKit` 引导框架 + ICCOA v2.0.8 **有线 + 无线双模**全套程序与 `root` 开机自启守护，无需先装任何其他项目，也无需 SSH）：
 
 1. **准备 U 盘**：容量 **≤ 32 GB**、格式为 **FAT32** 的普通 U 盘（勿用 exFAT / NTFS）；
 2. **解压到 U 盘根目录**：把压缩包内所有文件直接解压到 U 盘**第一层**，确保根目录直接可见 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 用户请删除自动生成的 `._*` 与 `.DS_Store`）；
-3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火）；
+3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火；脚本内置**两段式**安装：先装有线基座，再自动升级到 v2.0.8 无线双模）；
 4. **拔盘生效**：提示更新完成 / 移除介质后拔出 U 盘即可使用（勿把刷机 U 盘长期插在车上；刷机日志自动记录在 U 盘 `Logs/VW_ICCOA_CarLink.log`）。
 
-> **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v1.9.2.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v1.9.2/touareg_iccoa_uninstall_usb_v1.9.2.zip)** 解压到 FAT32 U 盘插车刷一次即可 100% 恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
+> **无线使用前置条件**：v2.0.8 无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**（如 ORICO BTA-508 / 绿联 CM390 / TP-Link UB500 等，详见下方「无线适配」表格）；有线模式无需蓝牙棒，插线即用。
+
+> **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_uninstall_usb_v2.0.8.zip)** 解压到 FAT32 U 盘插车刷一次即可恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
 
 ### 方式二（已有 SSH / Root Shell 的车友）：终端 `.tar` 安装或升级
 

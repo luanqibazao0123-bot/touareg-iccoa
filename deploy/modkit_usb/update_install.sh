@@ -1,9 +1,15 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p / QNX 6.6) ICCOA CarLink v1.9.2 - ModKit USB Update Installer
+# Touareg CR7 (MH2p / QNX 6.6) ICCOA CarLink v2.0.8 - ModKit USB Update Installer
 # Runs during MH2p_SD_ModKit SWDL update stage (ksh "$dir/Update/install.sh").
+# Two-stage stock-car -> full dual-mode install:
+#   Stage A: install_iccoa.sh        (base: VWICCOABridge.jar + touareg_iccoacd +
+#                                     smartphone_integrator rules + bundles.properties
+#                                     slot + ModKit Persist hook)
+#   Stage B: install_v20_wireless.sh (dual-mode: v2.0.8 touareg_iccoacd + RTL8761B
+#                                     0x0bda:0x8771 BLE rule + bcm0 5GHz Wi-Fi handoff)
 # Strict QNX 6.6 / ModKit safety rules:
 #   1. Pure POSIX QNX ksh only, Unix LF, zero bashisms, zero /tmp subdirectories.
-#   2. Never triggers gem-reset mid-SWDL (passes --no-reboot to install_iccoa.sh).
+#   2. Never triggers gem-reset mid-SWDL (passes --no-reboot to both installers).
 #   3. Always ensures /mnt/app and /mnt/ota remain mounted RW on return so
 #      modkit_install.sh can finish patching servicemgrmibhigh and Persist hooks.
 
@@ -21,7 +27,7 @@ fi
 PAYLOAD_DIR="$UPDATE_DIR/payload"
 
 echo "================================================================"
-echo " Touareg ICCOA CarLink v1.9.2 - ModKit USB Installer"
+echo " Touareg ICCOA CarLink v2.0.8 - ModKit USB Installer"
 echo " RELEASE_VERSION : ${RELEASE_VERSION:-unknown}"
 echo " OEM / REGION    : ${OEM:-unknown} / ${REGION:-unknown}"
 echo " TYPE / SW_VER   : ${TYPE:-unknown} / ${RELEASE_TYPE:-}${SOFTWARE_VERSION:-unknown}"
@@ -43,8 +49,11 @@ if [ -n "$OEM" ] && [ "$OEM" != "VW" ]; then
     exit 1
 fi
 
-# Verify payload presence
-if [ ! -f "$PAYLOAD_DIR/install_iccoa.sh" ] || [ ! -f "$PAYLOAD_DIR/VWICCOABridge.jar" ] || [ ! -f "$PAYLOAD_DIR/touareg_iccoacd" ]; then
+# Verify payload presence (base + dual-mode wireless)
+if [ ! -f "$PAYLOAD_DIR/install_iccoa.sh" ] || [ ! -f "$PAYLOAD_DIR/install_v20_wireless.sh" ] || \
+   [ ! -f "$PAYLOAD_DIR/rollback_v20_wireless.sh" ] || [ ! -f "$PAYLOAD_DIR/status_iccoa.sh" ] || \
+   [ ! -f "$PAYLOAD_DIR/VWICCOABridge.jar" ] || [ ! -f "$PAYLOAD_DIR/touareg_iccoacd" ] || \
+   [ ! -f "$PAYLOAD_DIR/FILE_SIZES" ] || [ ! -f "$PAYLOAD_DIR/SHA256SUMS" ]; then
     echo "ABORT: missing ICCOA payload files in $PAYLOAD_DIR"
     ensure_modkit_rw
     exit 1
@@ -78,12 +87,12 @@ fi
 mount -uw /mnt/ota 2>/dev/null
 mkdir -p /mnt/ota/modkit/Mods 2>/dev/null
 
-# Run main safe installer with --no-reboot (SWDL/ModKit handles final reboot)
+# Stage A: base wired install (jar + binary + smartphone_integrator rules + bundle slot + Persist)
+echo "[STAGE A] Running base installer install_iccoa.sh --no-reboot ..."
 sh "$PAYLOAD_DIR/install_iccoa.sh" --no-reboot
 RC=$?
 
-# CRITICAL: install_iccoa.sh remounts /mnt/app RO; restore RW immediately so
-# modkit_install.sh can patch /mnt/app/eso/bin/servicemgrmibhigh and finish cleanly!
+# install_iccoa.sh remounts /mnt/app RO; restore RW before Stage B & final ModKit handoff
 ensure_modkit_rw
 
 if [ "$RC" -ne 0 ]; then
@@ -91,5 +100,18 @@ if [ "$RC" -ne 0 ]; then
     exit "$RC"
 fi
 
-echo "[USB INSTALL OK] VW_ICCOA_CarLink v1.9.2 installed; handing back to ModKit"
+# Stage B: dual-mode wireless upgrade (v2.0.8 binary + RTL8761B BLE rule + 5GHz Wi-Fi handoff)
+echo "[STAGE B] Running dual-mode wireless installer install_v20_wireless.sh --no-reboot ..."
+sh "$PAYLOAD_DIR/install_v20_wireless.sh" --no-reboot
+RC=$?
+
+# install_v20_wireless.sh remounts /mnt/system & /mnt/app RO; restore RW for ModKit finish
+ensure_modkit_rw
+
+if [ "$RC" -ne 0 ]; then
+    echo "ABORT: install_v20_wireless.sh exited with code $RC"
+    exit "$RC"
+fi
+
+echo "[USB INSTALL OK] VW_ICCOA_CarLink v2.0.8 dual-mode installed; handing back to ModKit"
 exit 0

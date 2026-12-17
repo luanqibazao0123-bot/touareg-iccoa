@@ -2,12 +2,19 @@
 """
 Build & cryptographically audit standalone stock-car single-USB ModKit flash packages
 for VW Touareg CR7 (MH2p / QNX 6.6):
-  1. dist/touareg_iccoa_usb_v1.9.2.zip           (One-USB Install / Upgrade package)
-  2. dist/touareg_iccoa_uninstall_usb_v1.9.2.zip (One-USB Lossless Uninstall package)
+  1. dist/touareg_iccoa_usb_v2.0.8.zip           (One-USB Install / Upgrade package)
+  2. dist/touareg_iccoa_uninstall_usb_v2.0.8.zip (One-USB Lossless Uninstall package)
 
 Bundles unmodified upstream LawPaul/MH2p_SD_ModKit (CC BY-NC-SA 4.0) Data/ + Meta/
-alongside pure ICCOA CarLink v1.9.2 payloads (GPL-2.0) with strict SHA-1, Unix LF,
-QNX ELF ABI, Java 1.4 bytecode, shell syntax, and privacy verification gates.
+alongside pure ICCOA CarLink v2.0.8 dual-mode payloads (GPL-2.0) with strict SHA-1,
+Unix LF, QNX ELF ABI, Java 1.4 bytecode, shell syntax, and privacy verification gates.
+
+v2.0.8 USB flow is two-stage (stock car -> full dual-mode):
+  update_install.sh -> install_iccoa.sh (base: jar + binary + rules + bundle + persist)
+                     -> install_v20_wireless.sh (dual-mode: binary + RTL8761B BLE rule)
+The v2.0.8 wireless installer self-verifies its payload via FILE_SIZES + SHA256SUMS
+manifests generated here (touareg_iccoacd + install_v20_wireless.sh + rollback_v20_wireless.sh
++ status_iccoa.sh). VWICCOABridge.jar remains Bundle-Version 1.9.3 (v2.0.8 is zero-touch on it).
 """
 
 import argparse
@@ -23,7 +30,10 @@ import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DIST_DIR = os.path.join(ROOT, "dist")
-VERSION = "1.9.2"
+VERSION = "2.0.8"
+# VWICCOABridge.jar is NOT bumped for v2.0.8 (install_v20_wireless.sh is zero-touch on it);
+# it stays at Bundle-Version 1.9.3. The package file names carry VERSION, the JAR check uses this.
+JAR_BUNDLE_VERSION = "1.9.3"
 
 OUT_INSTALL_ZIP = os.path.join(DIST_DIR, f"touareg_iccoa_usb_v{VERSION}.zip")
 OUT_UNINSTALL_ZIP = os.path.join(DIST_DIR, f"touareg_iccoa_uninstall_usb_v{VERSION}.zip")
@@ -93,7 +103,7 @@ def verify_java14_jar(label: str, data: bytes) -> int:
                 raise RuntimeError(f"{label}: unexpected JAR entry {info.filename}")
             if info.filename == "META-INF/MANIFEST.MF":
                 mf = zf.read(info.filename).decode("utf-8", "replace")
-                if f"Bundle-Version: {VERSION}" in mf:
+                if f"Bundle-Version: {JAR_BUNDLE_VERSION}" in mf:
                     saw_ver = True
             if info.filename.endswith(".class"):
                 raw = zf.read(info.filename)
@@ -241,6 +251,8 @@ def main() -> int:
         "uninstall_iccoa.sh":        os.path.join(ROOT, "deploy", "uninstall_iccoa.sh"),
         "status_iccoa.sh":           os.path.join(ROOT, "deploy", "status_iccoa.sh"),
         "modkit_persist_install.sh": os.path.join(ROOT, "deploy", "modkit_persist_install.sh"),
+        "install_v20_wireless.sh":   os.path.join(ROOT, "deploy", "install_v20_wireless.sh"),
+        "rollback_v20_wireless.sh":  os.path.join(ROOT, "deploy", "rollback_v20_wireless.sh"),
     }
     sh_bytes: dict[str, bytes] = {}
     for name, path in sh_paths.items():
@@ -264,6 +276,20 @@ def main() -> int:
     cls_cnt = verify_java14_jar(args.jar, jar_bytes)
     print(f"  [PASS] {'VWICCOABridge.jar':28s} {len(jar_bytes):9,d} B  Java 1.4 ({cls_cnt} classes) OK")
 
+    # Generate self-verifying manifests consumed by install_v20_wireless.sh Step 0 gate.
+    # install_v20_wireless.sh resolves these against its own $SRC (the payload dir),
+    # so entries are bare file names. Format matches package_v20.py: "<size> <name>" /
+    # "<sha256>  <name>". touareg_iccoacd here is the v2.0.8 dual-mode binary.
+    v20_manifest_payloads = [
+        ("touareg_iccoacd",         bin_bytes),
+        ("install_v20_wireless.sh", sh_bytes["install_v20_wireless.sh"]),
+        ("rollback_v20_wireless.sh", sh_bytes["rollback_v20_wireless.sh"]),
+        ("status_iccoa.sh",          sh_bytes["status_iccoa.sh"]),
+    ]
+    file_sizes_bytes = ("\n".join(f"{len(data)} {name}" for name, data in v20_manifest_payloads) + "\n").encode("utf-8")
+    sha256sums_bytes = ("\n".join(f"{sha256_bytes(data)}  {name}" for name, data in v20_manifest_payloads) + "\n").encode("utf-8")
+    print(f"  [PASS] {'FILE_SIZES/SHA256SUMS':28s} generated ({len(v20_manifest_payloads)} v2.0.8 payload entries)")
+
     gpl_license = open(os.path.join(ROOT, "LICENSE"), "rb").read()
     readme_usb_raw = open(os.path.join(ROOT, "deploy", "modkit_usb", "README_USB_CN.txt"), "rb").read()
     # UTF-8 with BOM + CRLF for Windows Notepad friendliness (non-QNX doc file)
@@ -285,6 +311,10 @@ def main() -> int:
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/uninstall_iccoa.sh", sh_bytes["uninstall_iccoa.sh"], is_exec=True)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/status_iccoa.sh", sh_bytes["status_iccoa.sh"], is_exec=True)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/modkit_persist_install.sh", sh_bytes["modkit_persist_install.sh"], is_exec=True)
+        write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/install_v20_wireless.sh", sh_bytes["install_v20_wireless.sh"], is_exec=True)
+        write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/rollback_v20_wireless.sh", sh_bytes["rollback_v20_wireless.sh"], is_exec=True)
+        write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/FILE_SIZES", file_sizes_bytes)
+        write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/SHA256SUMS", sha256sums_bytes)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/cluster_map.conf", conf_bytes)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/touareg_iccoacd", bin_bytes, is_exec=True)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/VWICCOABridge.jar", jar_bytes)
@@ -302,10 +332,13 @@ def main() -> int:
         "1. 准备容量 <= 32 GB 的 FAT32 U 盘，将本压缩包内所有文件直接解压至 U 盘第一层根目录\n"
         "   （确保第一层能直接看到 Data、Meta、Mods、Logs）。\n"
         "2. 启动车辆，将 U 盘插入前排中控下方或扶手箱的数据 USB 口。\n"
-        "3. 等待约 10 秒车机自动进入刷机界面并完成卸载恢复，提示移除介质后拔出 U 盘即可 100% 恢复原厂配置。\n\n"
+        "3. 等待约 10 秒车机自动进入刷机界面并完成卸载恢复，提示移除介质后拔出 U 盘即可恢复原厂配置。\n\n"
         "说明：\n"
         "- 默认保留 /mnt/persist_new/vw_iccoa 手机配对密钥（下次重装免重新配对）。\n"
         "- 如希望连同配对密钥一并彻底清除，请在 Mods/VW_ICCOA_CarLink/ 文件夹内新建一个名为 purge_keys.txt 的空文件再插车刷一次。\n"
+        "- v2.0.8 双模版会保留两条无害信息：smartphone_integrator.json 中的 0x0bda:0x8771 蓝牙规则\n"
+        "  （仅让车机忽略 RTL8761B 蓝牙棒，不影响任何原厂功能）以及 /mnt/persist_new/backup/iccoa_pre_v20/\n"
+        "  的升级前备份（供日后一键回滚）。如需彻底清除，可在卸载后用车机端脚本手动删除。\n"
     ).encode("utf-8")
     uninstall_readme_win = b"\xef\xbb\xbf" + uninstall_readme.replace(b"\n", b"\r\n")
 
