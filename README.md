@@ -40,7 +40,7 @@
   - **绝对不触碰 Apple `0x05AC`**，原厂有线/无线 CarPlay 自动检测与 0ms 让位，拔出 iPhone 或退出 CarPlay 后自动恢复。
 - **有线 + 无线双模（v2.0.8）**：
   - **有线**：原厂 USB 数据口 USB AOA 2.0 直连，延迟最低、最稳定，插线即用。
-  - **无线**：内置 QNX 原生 USB-HCI 驱动，直驱 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**发送 BLE `0xFCFB` 广播 + GATT `UnionShare` 服务，把车机 5GHz Wi-Fi（`bcm0`）凭证交给手机，完成「蓝牙敲门 → 5GHz Wi-Fi 直连投屏」，音视频全程走车机原生硬解，零外接盒子；上车无感自动回连。
+  - **无线**：内置 QNX 原生 USB-HCI 驱动，直驱 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**（开发实测设备：**奥睿科 ORICO BTA-508**）发送 BLE `0xFCFB` 广播 + GATT `UnionShare` 服务，把车机 5GHz Wi-Fi（`bcm0`）凭证交给手机，完成「蓝牙敲门 → 5GHz Wi-Fi 直连投屏」，音视频全程走车机原生硬解，零外接盒子；上车无感自动回连。
   - **共享蓝牙 Hub**（`:50441`）：单根 RTL8761B 蓝牙棒可同时服务无线 HiCar 与无线 ICCOA，互不冲突。
 - **高稳定车规级音频引擎（v1.9.2）**：
   - 内置 FAAD2 2.11 AAC 解码器 + 纯定点 4 路独立 48kHz 立体声软件混音总线（`music_bus` / `voice_bus` / `ring_bus` / `prompt_bus`），独立重采样与抗漂移水印缓冲，导航播报自动压低音乐（-12dB），来电响铃与接通零卡顿。
@@ -95,7 +95,7 @@ flowchart LR
 3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火；脚本内置**两段式**安装：先装有线基座，再自动升级到 v2.0.8 无线双模）；
 4. **拔盘生效**：提示更新完成 / 移除介质后拔出 U 盘即可使用（勿把刷机 U 盘长期插在车上；刷机日志自动记录在 U 盘 `Logs/VW_ICCOA_CarLink.log`）。
 
-> **无线使用前置条件**：v2.0.8 无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**（如 ORICO BTA-508 / 绿联 CM390 / TP-Link UB500 等，详见下方「无线适配」表格）；有线模式无需蓝牙棒，插线即用。无线 Wi-Fi 连接密码默认 **`123456`**（如手机提示手动输入 Wi-Fi 密码，请填 `123456`）。
+> **无线使用前置条件**：v2.0.8 无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）芯片的蓝牙棒**。**本项目开发与实车验证所用设备为「奥睿科 ORICO BTA-508」（RTL8761B 芯片、蓝牙 5.0），优先推荐同款**；同为 RTL8761B 芯片的绿联 CM390、TP-Link UB500 等棒子也可用（详见下方「无线适配」表格）。有线模式无需蓝牙棒，插线即用。无线 Wi-Fi 连接密码默认 **`123456`**（如手机提示手动输入 Wi-Fi 密码，请填 `123456`）。
 
 > **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_uninstall_usb_v2.0.8.zip)** 解压到 FAT32 U 盘插车刷一次即可恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
 
@@ -140,7 +140,7 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
 | 方案 | 当前状态 | 参考硬件与型号 | 价格 | 说明与避坑 |
 | :--- | :---: | :--- | :---: | :--- |
 | **A. 成品「CarPlay 转无线 CarLink」盒子** | **现在立刻可用** | 车连易、君用等明确支持 **CarPlay 转无线 ICCOA CarLink** 的品牌型号 | 150–350 元 | 插上即用、免折腾；⚠️ **勿买几十元仅支持有线 CarLife / Android Auto 的便宜棒**（协议不互通）；会占用原厂 CarPlay 通道。 |
-| **B. 现代 USB 蓝牙 5.0 / 5.3 接收器成品**（小棒免刷固件） | **✅ `v2.0.8` 已原生支持无线** | 首选 **Realtek `RTL8761B` / `RTL8761BU` / `RTL8761BW`**（硬件 ID `VID_0BDA`）：<br>• **绿联 CM390**（蓝牙 5.0，`RTL8761B`）<br>• **奥睿科 BTA-508**（蓝牙 5.0，`RTL8761B`）<br>• **TP-Link UB500 / UB5A**（蓝牙 5.0，`RTL8761B`）<br>• **华硕 USB-BT500**（蓝牙 5.0，`RTL8761BU`）<br>• **绿联 CM591** / **TP-Link UB500 Plus**（蓝牙 5.3，选购时确认 Realtek `VID_0BDA` 批次） | 20–35 元 | **替代已停产高仿泛滥的老旧蓝牙 4.0（`CSR8510`）**；开源固件成熟，小棒买来免刷机直插车机空闲 USB 口，`v2.0.8` 起由车机驱动发 BLE 敲门并复用原车 5GHz Wi-Fi 硬解。<br>⚠️ 避坑 5–15 元无牌杂牌棒及非标私有 5.4 芯片（如炬芯 `ATS2851` / `BR8651`）。 |
+| **B. 现代 USB 蓝牙 5.0 / 5.3 接收器成品**（小棒免刷固件） | **✅ `v2.0.8` 已原生支持无线** | 首选 **Realtek `RTL8761B` / `RTL8761BU` / `RTL8761BW`**（硬件 ID `VID_0BDA`）：<br>• **奥睿科 BTA-508**（蓝牙 5.0，`RTL8761B`）—— ✅ **开发/实车验证同款，最优先推荐**<br>• **绿联 CM390**（蓝牙 5.0，`RTL8761B`）<br>• **TP-Link UB500 / UB5A**（蓝牙 5.0，`RTL8761B`）<br>• **华硕 USB-BT500**（蓝牙 5.0，`RTL8761BU`）<br>• **绿联 CM591** / **TP-Link UB500 Plus**（蓝牙 5.3，选购时确认 Realtek `VID_0BDA` 批次） | 20–35 元 | **替代已停产高仿泛滥的老旧蓝牙 4.0（`CSR8510`）**；开源固件成熟，小棒买来免刷机直插车机空闲 USB 口，`v2.0.8` 起由车机驱动发 BLE 敲门并复用原车 5GHz Wi-Fi 硬解。<br>⚠️ 避坑 5–15 元无牌杂牌棒及非标私有 5.4 芯片（如炬芯 `ATS2851` / `BR8651`）。 |
 | **C. 带壳 ESP32-S3 / ESP32-C3 迷你 USB-A 直插棒** | 可选备选（需烧录一次 BLE 敲门固件） | `ESP32-S3 USB Dongle 带外壳`、`LilyGO T-Dongle-S3`、`ESP32-C3 迷你 USB-A 带壳直插`（原生 USB 或 CP2102，避开 CH340） | 15–35 元 | 乐鑫原厂芯片零假货，自带商用级 BLE 5.0（NimBLE）协议栈；电脑 10 秒刷入一次 BLE 敲门固件后永久插车机空闲 USB 口即可。 |
 
 ### 蓝牙接收器验货与车载使用方法（简版，详见 [docs/WIRELESS_GUIDE.md](docs/WIRELESS_GUIDE.md)）
