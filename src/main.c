@@ -343,7 +343,7 @@ static void fill_ble_creds_from_ap(const iccoa_config_t *cfg,
 static bool ap_info_creds_ready(const iccoa_wifi_ap_info_t *info) {
     return info != NULL && info->valid &&
            info->ssid[0] != '\0' &&
-           strlen(info->psk) >= 6u;  /* 途锐 MIB3 出厂默认 123456 为 6 位 */
+           strlen(info->psk) >= 8u;
 }
 
 static bool ble_creds_equal(const iccoa_ble_wifi_creds_t *a, const iccoa_ble_wifi_creds_t *b) {

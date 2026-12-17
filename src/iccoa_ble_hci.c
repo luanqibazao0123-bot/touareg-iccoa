@@ -473,8 +473,7 @@ void iccoa_ble_hci_config_init_defaults(iccoa_ble_hci_config_t *cfg) {
 
     snprintf(cfg->wifi.car_name, sizeof(cfg->wifi.car_name), "%s", ICCOA_DEFAULT_SHORT_NAME);
     snprintf(cfg->wifi.ssid, sizeof(cfg->wifi.ssid), "VW_Touareg_5G");
-    /* 途锐 MIB3 车机 SoftAP 出厂默认连接密码 123456（6 位）；实际优先用 /tmp/ap.config.bcm0 的 wpa_passphrase 覆盖 */
-    snprintf(cfg->wifi.psk, sizeof(cfg->wifi.psk), "123456");
+    snprintf(cfg->wifi.psk, sizeof(cfg->wifi.psk), "12345678");
     /* Samsung S26U LA6/p.v() skips setBssid() ONLY for "" or "02:00:00:00:00:00" (all-zero fails!) */
     snprintf(cfg->wifi.bssid, sizeof(cfg->wifi.bssid), "02:00:00:00:00:00");
     snprintf(cfg->wifi.ip, sizeof(cfg->wifi.ip), "10.174.189.1");
