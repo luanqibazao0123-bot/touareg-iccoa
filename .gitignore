@@ -3,6 +3,7 @@ build/
 dist/
 java_bridge/build/
 java_bridge/dist/
+optional/cluster/out/
 *.o
 *.obj
 *.exe

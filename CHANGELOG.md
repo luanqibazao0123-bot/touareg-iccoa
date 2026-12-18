@@ -1,5 +1,23 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.8 + 可选仪表投屏模块 v1.8.1 (2026-12-18)
+
+### 新增可选模块：液晶仪表投屏引擎（Display 4 Cluster Engine v1.8.1）
+
+- **开源完整可选模块（`optional/cluster/`）**：将大众途锐 CR7 12.3 英寸液晶仪表（Display 4）副屏渲染引擎（`cl_render` + `clusterd` v1.8.1）完整源码、C11 宿主机单测（`test_iccoa_crop`，**592 项断言** + 6 组 `160×64` RGB565 回归样本）、QNX 6.6 ARMv7 交叉编译脚本与 USTAR 打包工具正式纳入本仓库，**与中控核心完全解耦，按需选装**。
+- **单 U 盘「未选模块」拖入勾选安装**：`touareg_iccoa_usb_v2.0.8.zip` 同步内置 **`未选模块/VW_ICCOA_Cluster/`**（与 `touareg-cn-carplay-mods` 一致的免 SSH 勾选体验），将文件夹拖入 `Mods/` 即可一次刷入；新建 `rollback.txt` 重刷即可 U 盘一键回滚。同时提供独立 SSH 安装包 `dist/touareg_cluster_v1.8.tar`。
+- **内置双模式，默认「原车双表盘居中（`oem_dial`）」**：
+  - **模式 1 · 原车双表盘居中（`oem_dial`，默认）**：自动裁掉左侧手机 Dock 栏（`keep_dock=0`），左右各留出 `400px` 原车数字双表盘与顶部 `84px` 状态栏，投屏落在中央 `1120×555` 视窗内并采用轻微拉伸（`oem_max_stretch=1.15`，近 1:1 零畸变），左右两侧纯黑透底绝不绘制毛玻璃遮挡原车双表盘；
+  - **模式 2 · 全屏拉伸模式（`stretch_fill`）**：自动裁掉左侧 Dock 栏，按途锐 FPK 可视区 `(0, 84) 1920×555` 全宽沉浸铺满，并保留桌面/应用双态渲染（待机图标桌面 1:1 等比居中 + `56px` 边缘 Alpha 羽化毛玻璃防图标拉扁，打开 App 后 `300ms` 缓动切至全宽铺满）。
+- **待机桌面专属方向盘 `▲ / ▼` 一键切换 + 持久化记忆**：
+  - **仅在投屏待机桌面**按方向盘 **`▲` 或 `▼`** 键即可即时在「原车双表盘居中 ↔ 全屏拉伸」间切换，顶部弹出 2 秒中文提示条并持久化写入 `/mnt/persist_new/vw_iccoa/cluster_layout.state`（熄火重启自动沿用）；
+  - 进入导航/音乐/电话等任意 App 后，方向盘上下键完全锁定不触发切模式，彻底防误触；退出投屏自动还原原车主题选择。
+- **双源无缝接入 + 保留原版 CarPlay 仪表**：完整保留上游 `VW_HUD_3_CarPlayCluster` 的 Apple CarPlay 仪表投屏、v23 自定义主题皮肤与 `dash.conf` 配置，新增 **ICCOA CarLink** 与 **华为 HiCar** 无锁共享内存视频流消费、防闪烁切换与 `/tmp/iccoa_crop.conf` 1 秒热加载调参。
+- **零污染安装与一键原子回滚**：新增 `optional/cluster/deploy/install_cluster_v18.sh`、`rollback_cluster_v18.sh` 与 U 盘适配器 `modkit_update_cluster.sh`（纯 POSIX `sh` + `awk`、纯 Unix LF），写盘前校验 `FILE_SIZES` / `SHA256SUMS` / ELF 魔数并检测 `VW_HUD_3_CarPlayCluster` 基座，首次自动备份至 `/mnt/persist_new/backup/cluster_pre_v18/`，自动将 `touareg_iccoa/cluster_map.conf` 开启为 `enabled=1`。
+- **双模式效果示意图**：新增高清脱敏示意图 `docs/media/cluster_modes_preview.png`，直观对比两种模式与方向盘按键切换规则。
+
+---
+
 ## v2.0.8 (2026-12-17)
 
 ### 有线 + 无线双模（RTL8761B BLE 敲门 + 5GHz Wi-Fi）

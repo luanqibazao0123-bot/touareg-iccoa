@@ -22,7 +22,7 @@
   <sub>
     实车演示：15 英寸原厂中控屏原生有线 ICCOA CarLink（网易云音乐播放、高德地图路线规划、多点触控与桌面切换）<br>
     ▶ <a href="https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v1.9.2/touareg_iccoa_demo_720p.mp4"><b>点击播放 / 下载 720p 完整有声演示视频（MP4，2.9 MB）</b></a> · <a href="docs/media/touareg_iccoa_demo_720p.mp4">仓库原文件</a><br>
-    <i>注：画面中个人地址已做模糊脱敏处理；本仓库为纯净中控屏 ICCOA CarLink 开源方案，视频中液晶仪表副屏联动画面来自个人测试环境，不含于本仓库发布包。</i>
+    <i>注：画面中个人地址已做模糊脱敏处理；本仓库主包默认为纯净中控屏方案，视频中的液晶仪表副屏联动画面已作为<b>可选扩展模块（<a href="optional/cluster/README.md">optional/cluster/</a> · <code>touareg_cluster_v1.8.tar</code>）</b>正式开源，可按需加装。</i>
   </sub>
 </div>
 <!-- VIDEO_DEMO_PLACEHOLDER_END -->
@@ -91,7 +91,8 @@ flowchart LR
 下载 **[`touareg_iccoa_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_usb_v2.0.8.zip)**（已内置上游开源 `LawPaul/MH2p_SD_ModKit` 引导框架 + ICCOA v2.0.8 **有线 + 无线双模**全套程序与 `root` 开机自启守护，无需先装任何其他项目，也无需 SSH）：
 
 1. **准备 U 盘**：容量 **≤ 32 GB**、格式为 **FAT32** 的普通 U 盘（勿用 exFAT / NTFS）；
-2. **解压到 U 盘根目录**：把压缩包内所有文件直接解压到 U 盘**第一层**，确保根目录直接可见 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 用户请删除自动生成的 `._*` 与 `.DS_Store`）；
+2. **解压到 U 盘根目录**：把压缩包内所有文件直接解压到 U 盘**第一层**，确保根目录直接可见 `Data/`、`Meta/`、`Mods/`、`未选模块/`、`Logs/`（不要多套一层文件夹；macOS 用户请删除自动生成的 `._*` 与 `.DS_Store`）；
+   - **可选加装液晶仪表投屏**：与 [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods) 一致的勾选方式——将 U 盘 **`未选模块/VW_ICCOA_Cluster/`** 文件夹整体拖入 **`Mods/`** 目录后再插车刷盘，即可一次同步装好仪表投屏（需车机已安装 `VW_HUD_3_CarPlayCluster` 基座）；不拖入则默认装纯净中控版。
 3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火；脚本内置**两段式**安装：先装有线基座，再自动升级到 v2.0.8 无线双模）；
 4. **拔盘生效**：提示更新完成 / 移除介质后拔出 U 盘即可使用（勿把刷机 U 盘长期插在车上；刷机日志自动记录在 U 盘 `Logs/VW_ICCOA_CarLink.log`）。
 
@@ -131,6 +132,39 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
 
 ---
 
+## 可选模块：液晶仪表投屏引擎（Display 4 Cluster v1.8.1）
+
+主程序 `touareg_iccoacd` 已内置无锁仪表共享内存发流通道（`iccoa_cluster_shm`，默认 `cluster_map.conf` 中 `enabled=0`），**不装仪表模块时可作为独立纯净中控版运行**。
+
+若希望将 ICCOA CarLink（及华为 HiCar）的导航/音乐/桌面画面同步投射到途锐 **12.3 英寸液晶仪表（Display 4）**，可按需加装本仓库提供的可选模块 **[`optional/cluster/`](optional/cluster/README.md)**（支持 **U 盘 `未选模块/VW_ICCOA_Cluster/` 拖入 `Mods/` 勾选安装**，或 SSH 手动安装 `touareg_cluster_v1.8.tar`）：
+
+<div align="center">
+  <img src="docs/media/cluster_modes_preview.png" alt="大众途锐 CR7 液晶仪表投屏双模式效果示意图：模式 1 原车双表盘居中（默认）与 模式 2 全屏拉伸模式" width="92%">
+  <br>
+  <sub>双模式实效示意图：默认开启<b>原车双表盘居中</b>（去 Dock · 轻微拉伸 · 左右保留原车数字双表盘），仅在投屏待机桌面按方向盘 <b>▲ / ▼</b> 键即可一键切换至<b>全屏拉伸模式</b>并自动记忆。</sub>
+</div>
+
+- **前置要求**：车机已安装上游开源项目 [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods) 的 **`VW_HUD_3_CarPlayCluster`** 仪表基座，以及本仓库 ICCOA 主程序。
+- **双模式免重装一键切换（v1.8.1）**：
+  - **模式 1 · 原车双表盘居中（`oem_dial`，默认）**：自动裁掉左侧手机 Dock 栏，左右各完整保留 `400px` 原车数字双表盘与顶部 `84px` 状态栏，投影居中显示在 `1120×555` 视窗内并采用轻微拉伸（比例限幅 `≤ 1.15`，近 1:1 零畸变），两侧纯黑透底绝不遮挡原车表盘；
+  - **模式 2 · 全屏拉伸模式（`stretch_fill`）**：自动裁掉左侧 Dock 栏，按途锐 FPK 可视区 `(0, 84) 1920×555` 全宽沉浸铺满；保留桌面/应用双态智能渲染（待机桌面 1:1 居中 + 光学毛玻璃防图标拉扁，打开 App 后 `300ms` 缓动全宽铺满）；
+  - **桌面专属防误触按键 + 自动记忆**：**仅在投屏待机桌面**按方向盘 **`▲` 或 `▼`** 键即可即时切换「原车双表盘居中 ↔ 全屏拉伸」，顶部弹出 2 秒中文提示条并持久化写入 `/mnt/persist_new/vw_iccoa/cluster_layout.state`（熄火重启自动恢复）；进入导航/音乐等 App 后按键完全忽略，杜绝行车切歌误触。
+- **安装方式（二选一）**：
+  - **单 U 盘勾选安装（免 SSH）**：解压 `touareg_iccoa_usb_v2.0.8.zip` 后，将 U 盘 `未选模块/VW_ICCOA_Cluster/` 拖入 `Mods/` 目录直接插车刷盘即可；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚；
+  - **SSH 终端手动安装**：
+
+```sh
+# 车机 SSH 终端安装可选仪表投屏模块 v1.8.1（详尽参数与热调试指南见 optional/cluster/README.md）
+cd /tmp
+tar -xf /media/sd1/touareg_cluster_v1.8.tar
+sh /tmp/touareg_cluster_v1.8/install_cluster_v18.sh
+
+# 一键无损回滚至安装前状态
+sh /mnt/persist_new/backup/cluster_pre_v18/rollback_cluster_v18.sh
+```
+
+---
+
 ## 无线方案与蓝牙接收器选型指南
 
 > **为什么途锐原车不能纯软件开无线 ICCOA？** 实测原厂固件 `connectivity.json` 关闭了原生 BLE（`"leSupported": false`），而 ICCOA 无线发现强制要求车机发 BLE `0xFCFB` 广播并下发车机 5GHz Wi-Fi 凭证。好在车机原厂自带 5GHz 热点（`bcm0`），只需要补一块极简 BLE 敲门硬件即可。
@@ -158,6 +192,7 @@ touareg-iccoa/
 ├── java_bridge/          # IBM J9 Java 1.4 OSGi 桥接模块源码、单测与字节码审计器
 ├── tests/                # 7 套 C11 主机单元测试（含 BLE HCI / 无线 E2E / Wi-Fi 总线）与 S26U 端到端仿真套件
 ├── deploy/               # 纯 POSIX QNX 安装、卸载、诊断、ModKit 自启与单 U 盘刷机脚本
+├── optional/cluster/     # 可选模块：Display 4 液晶仪表投屏引擎 v1.8 源码、单测、编译与打包脚本
 ├── tools/                # 主机测试编译、QNX ARMv7 交叉编译、USTAR 与单 U 盘直刷打包脚本
 ├── third_party/          # 精简版 mbedTLS 3.6.2 与 FAAD2 2.11 开源依赖
 ├── docs/                 # 安装维护指南、无线选型指南与实车演示媒体目录
@@ -207,6 +242,11 @@ python tools/package_v20.py
 # 打包纯原厂单 U 盘免拆直刷安装包与一键卸载包（需准备 LF 检出的 LawPaul/MH2p_SD_ModKit）
 git clone -c core.autocrlf=false --depth 1 https://github.com/LawPaul/MH2p_SD_ModKit.git /tmp/MH2p_SD_ModKit
 python tools/package_usb_modkit.py --modkit-dir /tmp/MH2p_SD_ModKit
+
+# 打包可选液晶仪表投屏模块 dist/touareg_cluster_v1.8.tar（详见 optional/cluster/README.md）
+python optional/cluster/tests/run_host_tests.py
+QNX_SYSROOT=/path/to/qnx-sysroot CLUSTER_SCREEN_INC=/path/to/screen_inc python optional/cluster/build_cluster_qnx.py
+python optional/cluster/package_cluster_v18.py
 ```
 
 ---
@@ -216,7 +256,7 @@ python tools/package_usb_modkit.py --modkit-dir /tmp/MH2p_SD_ModKit
 - 特别致谢 **[a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods)** 项目作者 **[a78c7](https://github.com/a78c7)**：
   - 感谢其开源的途锐 CR7（MH2p）投屏与车机互联软件及详实的底层开发文档，为本项目在 MH2p 车机平台上的研发与集成提供了宝贵的参考和启发；
   - 特别感谢其慷慨分享 **Antigravity Ultra** 额度，大力支持了本项目的代码编写、深度排障与多轮实车验证。
-- 感谢开源依赖与社区基础工具链：[FAAD2 2.11](third_party/faad2/COPYING)（AAC 音频解码）、[mbedTLS 3.6.2](third_party/mbedtls/LICENSE)（ECDH / AES-GCM 加密认证）以及 [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit)。
+- 感谢开源依赖与社区基础工具链：[FAAD2 2.11](third_party/faad2/COPYING)（AAC 音频解码）、[mbedTLS 3.6.2](third_party/mbedtls/LICENSE)（ECDH / AES-GCM 加密认证）、[QuickJS](optional/cluster/src/cl_render/quickjs/LICENSE)（MIT，可选仪表模块 JS 主题引擎）以及 [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit)。
 
 ---
 

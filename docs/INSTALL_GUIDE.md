@@ -1,8 +1,9 @@
-# 大众途锐 CR7（MH2p QNX 6.6）ICCOA CarLink v1.9.2 安装与维护指南
+# 大众途锐 CR7（MH2p QNX 6.6）ICCOA CarLink 安装与维护指南
 
-本指南适用于独立纯净版发布包：
-- **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）**：`touareg_iccoa_usb_v1.9.2.zip`（含 `touareg_iccoa_uninstall_usb_v1.9.2.zip` 一键无损卸载包）
-- **终端手动安装/升级包（适合已有 SSH 的车友）**：`touareg_iccoa_v1.9.2.tar`
+本指南适用于主程序与可选仪表扩展包：
+- **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）**：`touareg_iccoa_usb_v2.0.8.zip`（有线+无线双模）或 `touareg_iccoa_usb_v1.9.2.zip`（纯有线），均配套一键无损卸载包
+- **终端手动安装/升级包（适合已有 SSH 的车友）**：`touareg_iccoa_v2.0.8.tar` / `touareg_iccoa_v1.9.2.tar`
+- **可选液晶仪表投屏模块（Display 4 副屏联动）**：`touareg_cluster_v1.8.tar`（详见 [optional/cluster/README.md](../optional/cluster/README.md)）
 
 两种方式均仅包含 ICCOA CarLink 原生守护进程 `touareg_iccoacd`、OSGi 桥接 `VWICCOABridge.jar` 及安装维护脚本，零外部插件依赖。
 
@@ -104,7 +105,21 @@ touch /tmp/iccoa_stop
 
 ---
 
-## 五、一键无损卸载（恢复原厂）
+## 五、可选液晶仪表投屏模块（Display 4 Cluster v1.8.1）
+
+若车机已安装上游 `a78c7/touareg-cn-carplay-mods` 的 `VW_HUD_3_CarPlayCluster` 仪表基座，可通过以下任一方式加装仪表投屏：
+
+- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.8.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，正常插车刷盘即可；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
+- **方式二（SSH 单独安装）**：
+  ```sh
+  cd /tmp && tar -xf /media/sd1/touareg_cluster_v1.8.tar
+  sh /tmp/touareg_cluster_v1.8/install_cluster_v18.sh
+  ```
+- **日常使用**：默认开启**原车双表盘居中（`oem_dial`）**（去左侧 Dock、左右保留 `400px` 原车表盘、中央 `1120×555` 轻微拉伸居中）；**仅在投屏待机桌面**按方向盘 **`▲` 或 `▼`** 键可即时切换至**全屏拉伸模式（`stretch_fill`）**并自动记忆至 `/mnt/persist_new/vw_iccoa/cluster_layout.state`，进入导航/App 内按键锁定防误触。详细调参见 [`optional/cluster/README.md`](../optional/cluster/README.md)。
+
+---
+
+## 六、一键无损卸载（恢复原厂）
 
 ```sh
 # 默认卸载（保留 /mnt/persist_new/vw_iccoa 配对密钥，下次重装免重新配对）

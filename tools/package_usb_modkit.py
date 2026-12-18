@@ -213,7 +213,7 @@ def audit_zip(zip_path: str, expected_modkit: dict[str, bytes]) -> str:
             blob = zf.read(fn)
             if fn.endswith((".sh", ".conf", ".mnf", ".cks")) or fn.endswith("installer.txt"):
                 verify_unix_lf(f"{os.path.basename(zip_path)}!{fn}", blob)
-            if fn.startswith("Mods/") or fn.endswith((".txt", ".md")):
+            if fn.startswith(("Mods/", "未选模块/")) or fn.endswith((".txt", ".md")):
                 is_text = fn.endswith((".sh", ".conf", ".txt", ".md"))
                 scan_privacy(f"{os.path.basename(zip_path)}!{fn}", blob, is_text, findings)
                 if fn.endswith(".jar"):
@@ -230,6 +230,7 @@ def main() -> int:
     ap.add_argument("--modkit-dir", required=True, help="Path to clean LF checkout of LawPaul/MH2p_SD_ModKit")
     ap.add_argument("--bin", default=os.path.join(ROOT, "build", "qnx", "touareg_iccoacd"), help="Path to QNX touareg_iccoacd ELF")
     ap.add_argument("--jar", default=os.path.join(ROOT, "java_bridge", "dist", "VWICCOABridge.jar"), help="Path to Java 1.4 VWICCOABridge.jar")
+    ap.add_argument("--no-cluster-optional", action="store_true", help="Omit optional Display 4 cluster module from 未选模块/")
     args = ap.parse_args()
 
     os.makedirs(DIST_DIR, exist_ok=True)
@@ -300,6 +301,61 @@ def main() -> int:
         "automatically by MH2p_SD_ModKit when you plug the USB drive into the Touareg head unit.\n"
     ).encode("utf-8")
 
+    # Optional Display 4 Cluster Engine v1.8.1 under 未选模块/VW_ICCOA_Cluster/
+    cl_dir = os.path.join(ROOT, "optional", "cluster")
+    cl_bin_render = os.path.join(cl_dir, "out", "cl_render")
+    cl_bin_daemon = os.path.join(cl_dir, "out", "clusterd")
+    include_cluster = (not args.no_cluster_optional) and os.path.isfile(cl_bin_render) and os.path.isfile(cl_bin_daemon)
+    cl_entries: list[tuple[str, bytes, bool]] = []
+    if include_cluster:
+        cl_upd_sh = os.path.join(cl_dir, "deploy", "modkit_update_cluster.sh")
+        cl_inst_sh = os.path.join(cl_dir, "deploy", "install_cluster_v18.sh")
+        cl_rb_sh = os.path.join(cl_dir, "deploy", "rollback_cluster_v18.sh")
+        cl_ic_conf = os.path.join(cl_dir, "iccoa_crop.conf")
+        cl_hc_conf = os.path.join(cl_dir, "hicar_crop.conf")
+        for sp in (cl_upd_sh, cl_inst_sh, cl_rb_sh):
+            raw_s = open(sp, "rb").read()
+            verify_unix_lf(sp, raw_s)
+            if bash_bin:
+                r = subprocess.run([bash_bin, "-n", sp], capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise RuntimeError(f"Shell syntax check failed on {sp}:\n{r.stderr}")
+        cl_render_b = open(cl_bin_render, "rb").read()
+        cl_daemon_b = open(cl_bin_daemon, "rb").read()
+        verify_qnx_elf(cl_bin_render, cl_render_b)
+        verify_qnx_elf(cl_bin_daemon, cl_daemon_b)
+        cl_ic_b = open(cl_ic_conf, "rb").read()
+        cl_hc_b = open(cl_hc_conf, "rb").read()
+        verify_unix_lf(cl_ic_conf, cl_ic_b)
+        verify_unix_lf(cl_hc_conf, cl_hc_b)
+        cl_inst_b = open(cl_inst_sh, "rb").read()
+        cl_rb_b = open(cl_rb_sh, "rb").read()
+        cl_upd_b = open(cl_upd_sh, "rb").read()
+
+        cl_manifest = [
+            ("cl_render",               cl_render_b),
+            ("clusterd",                cl_daemon_b),
+            ("iccoa_crop.conf",         cl_ic_b),
+            ("hicar_crop.conf",         cl_hc_b),
+            ("install_cluster_v18.sh",  cl_inst_b),
+            ("rollback_cluster_v18.sh", cl_rb_b),
+        ]
+        cl_sizes_b = ("\n".join(f"{len(d)} {n}" for n, d in cl_manifest) + "\n").encode("utf-8")
+        cl_sha_b = ("\n".join(f"{sha256_bytes(d)}  {n}" for n, d in cl_manifest) + "\n").encode("utf-8")
+        cl_pfx = "未选模块/VW_ICCOA_Cluster/Update"
+        cl_entries = [
+            (f"{cl_pfx}/install.sh",                      cl_upd_b,    True),
+            (f"{cl_pfx}/payload/cl_render",               cl_render_b, True),
+            (f"{cl_pfx}/payload/clusterd",                cl_daemon_b, True),
+            (f"{cl_pfx}/payload/iccoa_crop.conf",         cl_ic_b,     False),
+            (f"{cl_pfx}/payload/hicar_crop.conf",         cl_hc_b,     False),
+            (f"{cl_pfx}/payload/install_cluster_v18.sh",  cl_inst_b,   True),
+            (f"{cl_pfx}/payload/rollback_cluster_v18.sh", cl_rb_b,     True),
+            (f"{cl_pfx}/payload/FILE_SIZES",              cl_sizes_b,  False),
+            (f"{cl_pfx}/payload/SHA256SUMS",              cl_sha_b,    False),
+        ]
+        print(f"  [PASS] {'未选模块/VW_ICCOA_Cluster':28s} bundled ({len(cl_entries)} files, default oem_dial)")
+
     # 1. Build One-USB Install / Upgrade ZIP
     with zipfile.ZipFile(OUT_INSTALL_ZIP, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for rel, data in sorted(modkit_files.items()):
@@ -319,6 +375,8 @@ def main() -> int:
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/touareg_iccoacd", bin_bytes, is_exec=True)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Update/payload/VWICCOABridge.jar", jar_bytes)
         write_zip_entry(zf, "Mods/VW_ICCOA_CarLink/Persist/install.sh", sh_bytes["modkit_persist_install.sh"], is_exec=True)
+        for arc, blob, is_ex in cl_entries:
+            write_zip_entry(zf, arc, blob, is_exec=is_ex)
         write_zip_entry(zf, "使用说明.txt", readme_usb_win)
         write_zip_entry(zf, "LICENSE_MH2P_SD_MODKIT.md", modkit_license)
         write_zip_entry(zf, "LICENSE_GPL2.txt", gpl_license)
