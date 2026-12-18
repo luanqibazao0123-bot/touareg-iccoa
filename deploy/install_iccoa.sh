@@ -1,6 +1,6 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink Safe Installer v2.0.9 (Single-Pass Dual-Mode)
-# Supports BOTH fresh stock-car install and seamless idempotent in-place upgrade -> v2.0.9 (Wired + Wireless).
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink Safe Installer v2.0.10 (Single-Pass Dual-Mode)
+# Supports BOTH fresh stock-car install and seamless idempotent in-place upgrade -> v2.0.10 (Wired + Wireless).
 # Strict QNX 6.6 / P2878 safety rules:
 #   1. Pure POSIX sh + awk only (zero curl/nc/tr/dirname/sed -i/mktemp/json rewriters).
 #   2. Preserves VW '##' comments in /mnt/system/etc/eso/production/smartphone_integrator.json.
@@ -29,7 +29,7 @@ TMP_ROOT="${ICCOA_TMP_ROOT:-/tmp}"
 SKIP_MOUNT="${ICCOA_SKIP_MOUNT:-0}"
 SKIP_STOP="${ICCOA_SKIP_STOP:-0}"
 SKIP_EXEC="${ICCOA_SKIP_EXEC:-0}"
-EXPECTED_VER="${ICCOA_EXPECTED_VER:-2.0.8}"
+EXPECTED_VER="${ICCOA_EXPECTED_VER:-2.0.10}"
 
 SI_JSON="$SYS_ROOT/etc/eso/production/smartphone_integrator.json"
 BP_FILE="$APP_ROOT/eso/hmi/lsd/config/bundles.properties"
@@ -64,7 +64,7 @@ for arg in "$@"; do
 done
 
 echo "================================================================"
-echo " Touareg CR7 (P2878) ICCOA CarLink Safe Installer v2.0.9 (Dual-Mode)"
+echo " Touareg CR7 (P2878) ICCOA CarLink Safe Installer v2.0.10 (Dual-Mode)"
 echo " Source dir : $SRC"
 echo "================================================================"
 
@@ -713,7 +713,7 @@ else
 fi
 
 echo "================================================================"
-echo " INSTALL_OK: Touareg ICCOA CarLink v2.0.9 Dual-Mode READY (OSGi slot $BID)"
+echo " INSTALL_OK: Touareg ICCOA CarLink v2.0.10 Dual-Mode READY (OSGi slot $BID)"
 echo " - Root Auto  : $MODKIT_STATUS"
 echo " - Dual Mode  : Wired USB AOA + Wireless RTL8761B (0x0bda:0x8771) BLE + bcm0 5GHz"
 echo " - HiCar Coex : 0x12D1/0x339B strictly ignored (zero-intrusion) + icon_on_mirrorlink bypass + VWHicarBridge untouched"
@@ -732,5 +732,5 @@ if [ "$NO_REBOOT" = "0" ]; then
     echo gem-reset > /dev/ooc/system
 else
     echo "NOTE: --no-reboot specified. Please reboot head unit (echo gem-reset > /dev/ooc/system)"
-    echo "      to activate Touareg ICCOA CarLink v2.0.9 Dual-Mode and ModKit root Persist autostart."
+    echo "      to activate Touareg ICCOA CarLink v2.0.10 Dual-Mode and ModKit root Persist autostart."
 fi

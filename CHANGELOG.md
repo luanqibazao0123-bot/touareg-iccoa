@@ -1,5 +1,19 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.10 (2026-12-18)
+
+### OPPO / 全机型有线音频零卡顿、60fps 流畅度与仪表低 CPU 优化
+
+- **[P0] 根治 OPPO Reno14 Pro 等机型有线音乐咔哒 / `urun + rdrop` 连锁丢帧**：
+  - 将有线音乐抗突发缓冲从 `prebuf=80ms / burst=60ms（仅剩 20ms 垫底）/ high_wm=160ms / hard_max=300ms` 升级为 **`prebuf=120ms / burst=60ms（保留 60ms 垫底，抗突发能力翻 3 倍）/ high_wm=220ms / hard_max=450ms`**；通话/导航播报保持 `60ms` 低延迟不变；
+  - 将 QNX ALSA 播放线程调度优先级从 `12`（`+2`）提升至 **`14`（`+4`）**（高于普通后台进程 `10`，低于 USB AOA 收包线程 `16`），杜绝高 CPU 负载下播放线程被抢占导致的断流。
+- **[P1] 有线 USB AOA 默认升级 60fps 丝滑协商**：
+  - 有线连接（`ICCOA_XPORT_USB_AOA`）默认自动协商 **`1664×736@60fps`**（无线模式保持 `30fps` 避免无线带宽打爆花屏），并提供 `/tmp/iccoa_fps_30` 一键回退 `30fps` 热开关。
+- **[P1] 仪表投屏引擎 `cl_render`（v1.8.1）按需送显降 CPU**：
+  - 在 `mirror_mode` 下无新视频帧到达、无双态动画过渡且布局/横幅未变化时（250ms 最低心跳内）自动跳过冗余全屏 `glDraw` + `eglSwapBuffers`，大幅降低静止/30fps 场景下的 Tegra K1 CPU 与 GPU 负载。
+
+---
+
 ## v2.0.9 (2026-12-18)
 
 ### 单 U 盘真正单步一次直装（修复 SWDL 隐患）

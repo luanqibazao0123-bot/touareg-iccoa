@@ -3257,6 +3257,12 @@ static int v23_run_gl_loop(int with_carplay_map) {
     uint32_t swaps_since_flip = 0;
     uint64_t last_flip_us = 0;
     uint64_t next_frame_us = t_start + frame_us;
+    uint32_t mirror_last_drawn_seq = 0;
+    uint32_t mirror_drawn_frames = 0;
+    uint64_t mirror_last_swap_us = 0;
+    int      mirror_last_layout = -99;
+    int      mirror_last_banner_vis = 0;
+    int      mirror_last_desktop = -1;
 
     while (!g_v23_stop) {
         if (access("/tmp/vwcn_user_native", F_OK) == 0) {
@@ -3552,8 +3558,29 @@ static int v23_run_gl_loop(int with_carplay_map) {
         gc->frame_roi_valid = 0;
         gc->did_clear = 0;
         if (mirror_mode) {
-            gl_Viewport(0, 0, ww, wh);
-            v23_render_mirror_dual_state(gc, now_ms, dt);
+            int banner_vis = (gc->banner_text[0] && t_now <= gc->banner_until_us) ? 1 : 0;
+            int eff_desk = g_mirror_is_desktop ? 1 : 0;
+            float want_dual_t = eff_desk ? 1.0f : 0.0f;
+            int anim_active = (gc->dual_t - want_dual_t > 0.002f) || (want_dual_t - gc->dual_t > 0.002f);
+            int need_mirror_draw = (mirror_drawn_frames < 4u) ||
+                                   (gc->map_last_seq != mirror_last_drawn_seq) ||
+                                   anim_active ||
+                                   (gc->layout_override_mode != mirror_last_layout) ||
+                                   (banner_vis != mirror_last_banner_vis) ||
+                                   (eff_desk != mirror_last_desktop) ||
+                                   (t_now - mirror_last_swap_us >= 250000ULL);
+            if (need_mirror_draw) {
+                gl_Viewport(0, 0, ww, wh);
+                v23_render_mirror_dual_state(gc, now_ms, dt);
+                mirror_last_drawn_seq = gc->map_last_seq;
+                mirror_last_swap_us = t_now;
+                mirror_last_layout = gc->layout_override_mode;
+                mirror_last_banner_vis = banner_vis;
+                mirror_last_desktop = eff_desk;
+                if (mirror_drawn_frames < 1000u) mirror_drawn_frames++;
+            } else {
+                skip_swap = 1;
+            }
         } else {
             v23_atlas_maybe_reset_frame_start(gc);
             gl_Viewport(0, 0, ww, wh);

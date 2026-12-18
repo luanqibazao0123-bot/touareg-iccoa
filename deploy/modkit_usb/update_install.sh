@@ -1,5 +1,5 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p / QNX 6.6) ICCOA CarLink v2.0.9 - ModKit Single-Pass USB Installer
+# Touareg CR7 (MH2p / QNX 6.6) ICCOA CarLink v2.0.10 - ModKit Single-Pass USB Installer
 # Runs during MH2p_SD_ModKit SWDL update stage (ksh "$dir/Update/install.sh").
 #
 # True single-pass stock-car -> full wired + wireless dual-mode install:
@@ -24,7 +24,7 @@ fi
 PAYLOAD_DIR="$UPDATE_DIR/payload"
 
 echo "================================================================"
-echo " Touareg ICCOA CarLink v2.0.9 - ModKit Single-Pass USB Installer"
+echo " Touareg ICCOA CarLink v2.0.10 - ModKit Single-Pass USB Installer"
 echo " RELEASE_VERSION : ${RELEASE_VERSION:-unknown}"
 echo " OEM / REGION    : ${OEM:-unknown} / ${REGION:-unknown}"
 echo " TYPE / SW_VER   : ${TYPE:-unknown} / ${RELEASE_TYPE:-}${SOFTWARE_VERSION:-unknown}"
@@ -144,5 +144,5 @@ if [ "$RC" -ne 0 ]; then
     exit "$RC"
 fi
 
-echo "[USB INSTALL OK] VW_ICCOA_CarLink v2.0.9 single-pass dual-mode installed; handing back to ModKit"
+echo "[USB INSTALL OK] VW_ICCOA_CarLink v2.0.10 single-pass dual-mode installed; handing back to ModKit"
 exit 0

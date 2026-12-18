@@ -599,22 +599,22 @@ static void test_audio_mixer_resample_ducking_saturation_and_drift(void) {
     iccoa_audio_get_stats(au, &ast);
     CHECK(ast.clipped_samples >= 960u);
 
-    /* 3d. Anti-drift >160ms smooth 1-frame trim */
+    /* 3d. Anti-drift >220ms smooth 1-frame trim (v2.0.10 wired HIGH_WM=10560) */
     iccoa_audio_flush(au);
     int16_t chunk480[480 * 2];
     for (int i = 0; i < 480 * 2; i++) chunk480[i] = 1200;
-    /* Push 180ms (18 x 10ms = 8640 frames > 7680 high watermark) */
-    for (int k = 0; k < 18; k++) {
+    /* Push 240ms (24 x 10ms = 11520 frames > 10560 high watermark) */
+    for (int k = 0; k < 24; k++) {
         iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, chunk480, 480u);
     }
     iccoa_audio_get_stats(au, &ast);
-    CHECK(ast.music_buffered_frames == 8640u);
+    CHECK(ast.music_buffered_frames == 11520u);
     uint64_t trims_before = ast.drift_trims;
-    /* Pull 480 frames -> because used > 7680, 1 extra frame is smoothly trimmed (8640 - 481 = 8159) */
+    /* Pull 480 frames -> because used > 10560, 1 extra frame is smoothly trimmed (11520 - 481 = 11039) */
     iccoa_audio_mixer_pull(au, out, 480u);
     iccoa_audio_get_stats(au, &ast);
     CHECK(ast.drift_trims == trims_before + 1u);
-    CHECK(ast.music_buffered_frames == 8640u - 481u);
+    CHECK(ast.music_buffered_frames == 11520u - 481u);
 
     /* 3e. MIC3 active playback suppression */
     CHECK(iccoa_audio_mic_start(au, 16000, 1, NULL, NULL) == 0);
@@ -2663,7 +2663,7 @@ static void test_v191_three_bus_mix_mode_a_default_and_session_hfp(void) {
         CHECK(ICCOA_AUDIO_PREBUF_CALL_FRAMES == 2880u);
         CHECK(ICCOA_AUDIO_PREBUF_CALL_WAIT_MS == 65u);
         CHECK(iccoa_audio_calc_prebuf_frames(true) == 2880u);
-        CHECK(iccoa_audio_calc_prebuf_frames(false) == 3840u);
+        CHECK(iccoa_audio_calc_prebuf_frames(false) == 5760u);
         /* Low-lat call/ring: NEVER drain a single 40ms (1920) packet to 0 -> leaves >=960 cushion! */
         CHECK(iccoa_audio_calc_burst_frames(1920u, true) == 960u);
         CHECK(iccoa_audio_calc_burst_frames(2880u, true) == 1920u);
@@ -3007,10 +3007,10 @@ static void test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2(void) {
 
     /* 13a. Ring capacity & prebuffer/burst policy checks (wired vs wireless) */
     CHECK(ICCOA_AUDIO_RING_CAP_FRAMES == 32768u);
-    /* Wired zero-regression */
-    CHECK(iccoa_audio_calc_prebuf_frames_mode(false, false) == 3840u);
-    CHECK(iccoa_audio_calc_prebuf_wait_ms(false, false) == 85u);
-    CHECK(iccoa_audio_calc_burst_frames_mode(3840u, false, false) == 2880u);
+    /* Wired v2.0.10 anti-burst cushion: 120ms prebuf, 130ms wait, 60ms burst leaving 60ms cushion */
+    CHECK(iccoa_audio_calc_prebuf_frames_mode(false, false) == 5760u);
+    CHECK(iccoa_audio_calc_prebuf_wait_ms(false, false) == 130u);
+    CHECK(iccoa_audio_calc_burst_frames_mode(5760u, false, false) == 2880u);
     /* Wireless 200ms prebuf, 240ms wait, <=80ms burst leaving >=120ms cushion in ring */
     CHECK(iccoa_audio_calc_prebuf_frames_mode(false, true) == 9600u);
     CHECK(iccoa_audio_calc_prebuf_wait_ms(false, true) == 240u);
@@ -3026,7 +3026,7 @@ static void test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2(void) {
     CHECK(iccoa_audio_should_reprebuf_on_underrun(false, EPIPE) == true);
     CHECK(iccoa_audio_should_reprebuf_on_underrun(false, EAGAIN) == false);
 
-    /* 13c. Wired watermark regression: HIGH_WM=160ms(7680), HARD_MAX=300ms(14400)->snap to 80ms(3840) */
+    /* 13c. Wired watermark verification: HIGH_WM=220ms(10560), HARD_MAX=450ms(21600)->snap to 120ms(5760) */
     iccoa_audio_config_t acfg;
     memset(&acfg, 0, sizeof(acfg));
     acfg.start_worker = 0;
@@ -3039,8 +3039,8 @@ static void test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2(void) {
         pcm48_chunk[i * 2u]      = 1200;
         pcm48_chunk[i * 2u + 1u] = -1200;
     }
-    /* Push 8000 frames (>160ms wired HIGH_WM) -> single mixer_pull trims 1 frame */
-    for (int k = 0; k < 8; k++) {
+    /* Push 11000 frames (>220ms wired HIGH_WM) -> single mixer_pull trims 1 frame */
+    for (int k = 0; k < 11; k++) {
         CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
     }
     int16_t pull_out[960 * 2];
@@ -3049,12 +3049,12 @@ static void test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2(void) {
     iccoa_audio_get_stats(au, &st);
     CHECK(st.drift_trims == 1u && st.ring_drops == 0u && st.wireless_mode == 0);
 
-    /* Push past 14400 (300ms wired HARD_MAX) -> snaps back to 80ms (3840) with ring_drops++ */
-    for (int k = 0; k < 8; k++) {
+    /* Push past 21600 (450ms wired HARD_MAX) -> snaps back to 120ms (5760) with ring_drops++ */
+    for (int k = 0; k < 12; k++) {
         CHECK(iccoa_audio_push_media_pcm(au, ICCOA_AUDIO_STREAM_CAST_MUSIC, 48000, 2, pcm48_chunk, 1000u) == 1000);
     }
     iccoa_audio_get_stats(au, &st);
-    CHECK(st.ring_drops >= 1u && st.music_buffered_frames <= 4840u);
+    CHECK(st.ring_drops >= 1u && st.music_buffered_frames <= 6760u);
 
     /* 13d. Wireless watermark verification: TARGET=200ms(9600), HIGH=320ms(15360), HARD_MAX=520ms(24960) */
     iccoa_audio_flush(au);

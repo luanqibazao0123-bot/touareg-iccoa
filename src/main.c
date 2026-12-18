@@ -636,6 +636,7 @@ int main(int argc, char **argv) {
     bool cli_wfd_no_audio = false;
     bool cli_wfd_no_car_mode = false;
     bool cli_wfd_force_tcp_rtp = false;
+    bool cli_fps_explicit = false;
     bool cli_no_wireless = false;
     bool cli_no_ble = false;
     bool cli_wireless_only = false;
@@ -682,6 +683,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             cfg.fps = (uint8_t)fps;
+            cli_fps_explicit = true;
         } else if (strcmp(argv[i], "--audio-conn") == 0 && i + 1 < argc) {
             int conn = atoi(argv[++i]);
             if (conn < 0 || conn > 512) {
@@ -849,7 +851,7 @@ int main(int argc, char **argv) {
     nv_cfg.win_y       = ICCOA_CENTER_WIN_Y;
     nv_cfg.win_w       = ICCOA_CENTER_WIN_W;
     nv_cfg.win_h       = ICCOA_CENTER_WIN_H;
-    nv_cfg.target_fps  = (int)cfg.fps;
+    nv_cfg.target_fps  = cli_fps_explicit ? (int)cfg.fps : (int)ICCOA_WIRED_DEFAULT_FPS;
     nv_cfg.fill_mode   = ICCOA_FILL_LETTER;
     nv_cfg.render_mode = ICCOA_RENDER_NATIVE59;
     iccoa_nvdec_t *nvdec = iccoa_nvdec_create(&nv_cfg);
@@ -1185,9 +1187,16 @@ int main(int argc, char **argv) {
                 last_owner_hb_ms = iccoa_monotonic_ms();
             }
 
+            iccoa_config_t wired_cfg = cfg;
+            if (!cli_fps_explicit) {
+                wired_cfg.fps = file_exists_safe(ICCOA_FLAG_FPS_30)
+                                    ? (uint8_t)ICCOA_WIRELESS_DEFAULT_FPS
+                                    : (uint8_t)ICCOA_WIRED_DEFAULT_FPS;
+            }
+
             iccoa_session_options_t sopts;
             memset(&sopts, 0, sizeof(sopts));
-            sopts.cfg                 = &cfg;
+            sopts.cfg                 = &wired_cfg;
             sopts.crypto              = &crypto;
             sopts.nvdec               = nvdec;
             sopts.audio               = audio;
@@ -1201,7 +1210,8 @@ int main(int argc, char **argv) {
                                   cli_rtsp_delay_ms, cli_wfd_no_audio,
                                   cli_wfd_no_car_mode, false);
 
-            ICCOA_LOGI(TAG, "AOA USB transport connected -> starting ICCOA wired session (stage=%d locked=%d rtsp_delay=%ums audio=%s car_mode=%s)",
+            ICCOA_LOGI(TAG, "AOA USB transport connected -> starting ICCOA wired session (fps=%u stage=%d locked=%d rtsp_delay=%ums audio=%s car_mode=%s)",
+                       (unsigned)wired_cfg.fps,
                        sopts.wfd_profile_stage, wfd_stage_locked ? 1 : 0,
                        (unsigned)sopts.rtsp_activate_delay_ms,
                        sopts.wfd_disable_audio ? "none" : "AAC",

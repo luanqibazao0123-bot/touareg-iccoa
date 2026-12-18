@@ -2844,7 +2844,7 @@ static void close_tel_alsa_worker(iccoa_audio_t *ctx) {
 
 static void *playback_worker_main(void *arg) {
     iccoa_audio_t *ctx = (iccoa_audio_t *)arg;
-    au_boost_thread_prio_qnx(2, "playback");
+    au_boost_thread_prio_qnx(4, "playback");
     int16_t mix_buf[3840 * 2];    /* up to 80ms (4 x 20ms) @ 48kHz stereo for wireless startup burst */
     int16_t mono_buf[3840];
     int16_t tel_buf[320];         /* 20ms @ 16kHz mono for /dev/snd/TEL6 */
@@ -4139,10 +4139,10 @@ void iccoa_audio_set_wireless_mode(iccoa_audio_t *ctx, bool wireless) {
     if (prev != want) {
         au_log("Audio jitter profile -> %s (prebuf=%ums target=%ums high_wm=%ums hard_max=%ums)",
                want ? "WIRELESS" : "WIRED",
-               want ? 200u : 80u,
-               want ? 200u : 80u,
-               want ? 320u : 160u,
-               want ? 520u : 300u);
+               want ? 200u : 120u,
+               want ? 200u : 120u,
+               want ? 320u : 220u,
+               want ? 520u : 450u);
     }
 }
 

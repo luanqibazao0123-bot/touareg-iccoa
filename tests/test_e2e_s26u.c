@@ -1679,9 +1679,9 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
  * ============================================================================ */
 
 static void test_suite_v11_aoa_wire_and_urb_validation(void) {
-    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.8") == 0);
-    CHECK(strcmp(ICCOA_VERSION, "2.0.8") == 0);
-    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.8") == 0);
+    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.10") == 0);
+    CHECK(strcmp(ICCOA_VERSION, "2.0.10") == 0);
+    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.10") == 0);
     CHECK(strcmp(iccoa_err_str(ICCOA_ERR_USB_UNPLUGGED), "USB_UNPLUGGED") == 0);
     CHECK(strcmp(ICCOA_SDK_VERSION, "v1.5.1-touareg-qnx") == 0);
     CHECK(ICCOA_MPEGTS_IDLE_FLUSH_MS == 150u);

@@ -179,13 +179,16 @@ const char *iccoa_err_str(int err);
 #define ICCOA_DEFAULT_VIDEO_H       736u
 #define ICCOA_DEFAULT_DPI           240u
 #define ICCOA_DEFAULT_FPS           30u
+#define ICCOA_WIRED_DEFAULT_FPS     60u
+#define ICCOA_WIRELESS_DEFAULT_FPS  30u
+#define ICCOA_FLAG_FPS_30           "/tmp/iccoa_fps_30"
 /* Non-blocking post-(AUTH+CONTROL) settling delay before activating deferred RTSP(7236)/UIBC(4321):
  * defeats S26U LA1/b.run() race where listen(7236) opens BEFORE MediaCodecList scan populates
  * VideoFormats::mCodecCapability (0xb4918 .bss zeros -> GetConfiguration() 0x0 -> M6 403). */
 #define ICCOA_DEFAULT_RTSP_DELAY_MS 800u
 
 /* Daemon release version */
-#define ICCOA_DAEMON_VERSION        "2.0.8"
+#define ICCOA_DAEMON_VERSION        "2.0.10"
 #define ICCOA_VERSION               ICCOA_DAEMON_VERSION
 #define ICCOA_VERSION_STR           ICCOA_DAEMON_VERSION
 

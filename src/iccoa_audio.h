@@ -69,8 +69,8 @@ extern "C" {
 #define ICCOA_AUDIO_MIC_CHANNELS      1u
 
 /* Startup prebuffer thresholds (48kHz stereo frames; 48 frames = 1ms) */
-#define ICCOA_AUDIO_PREBUF_MUSIC_FRAMES     3840u   /* 80ms smooth startup prefill for wired music */
-#define ICCOA_AUDIO_PREBUF_MUSIC_WAIT_MS    85u
+#define ICCOA_AUDIO_PREBUF_MUSIC_FRAMES     5760u   /* 120ms smooth startup prefill for wired music (leaves 60ms cushion after 60ms burst) */
+#define ICCOA_AUDIO_PREBUF_MUSIC_WAIT_MS    130u
 #define ICCOA_AUDIO_PREBUF_CALL_FRAMES      2880u   /* 60ms prefill for 40ms S26U call/ring/TTS packets (prevents urun!) */
 #define ICCOA_AUDIO_PREBUF_CALL_WAIT_MS     65u
 
@@ -82,10 +82,12 @@ extern "C" {
 #define ICCOA_AUDIO_WL_HIGH_WM_FRAMES       15360u  /* 320ms wireless -> smooth 1-frame micro-trim */
 #define ICCOA_AUDIO_WL_HARD_MAX_FRAMES      24960u  /* 520ms wireless -> snap back to 200ms target */
 
-/* Anti-drift watermark parameters (in 48kHz stereo frames; 48 frames = 1ms) */
-#define ICCOA_AUDIO_TARGET_WM_FRAMES        3840u   /* 80ms wired target (within 60-100ms band) */
-#define ICCOA_AUDIO_HIGH_WM_FRAMES          7680u   /* 160ms wired -> smooth 1-frame micro-trim */
-#define ICCOA_AUDIO_HARD_MAX_FRAMES         14400u  /* 300ms wired -> snap back to 80ms target */
+/* Anti-drift watermark parameters (in 48kHz stereo frames; 48 frames = 1ms)
+ * v2.0.10: Widened wired music cushion (120/220/450ms) to absorb bursty OPPO/ColorOS USB AOA
+ * MPEG-TS audio delivery without urun + rdrop cascades; call/overlay stays 60ms low-latency. */
+#define ICCOA_AUDIO_TARGET_WM_FRAMES        5760u   /* 120ms wired target (leaves 60ms cushion after 60ms burst) */
+#define ICCOA_AUDIO_HIGH_WM_FRAMES          10560u  /* 220ms wired -> smooth 1-frame micro-trim */
+#define ICCOA_AUDIO_HARD_MAX_FRAMES         21600u  /* 450ms wired -> snap back to 120ms target */
 #define ICCOA_AUDIO_RING_CAP_FRAMES         32768u  /* 682ms stereo ring capacity per bus */
 
 /* Music ducking & full-duplex call gains in Q8 fixed-point (256 = 1.0x) */

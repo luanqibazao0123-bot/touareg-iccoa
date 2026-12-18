@@ -99,7 +99,10 @@ touch /tmp/iccoa_no_audio_watchdog
 # 5. 临时恢复显示原厂 MirrorLink 图标
 touch /tmp/iccoa_show_mirrorlink
 
-# 6. 临时优雅停止守护进程（不卸载）
+# 6. 临时将有线 ICCOA 协商帧率回退为 30fps（默认 60fps）
+touch /tmp/iccoa_fps_30
+
+# 7. 临时优雅停止守护进程（不卸载）
 touch /tmp/iccoa_stop
 ```
 
@@ -109,7 +112,7 @@ touch /tmp/iccoa_stop
 
 若车机已安装上游 `a78c7/touareg-cn-carplay-mods` 的 `VW_HUD_3_CarPlayCluster` 仪表基座，可通过以下任一方式加装仪表投屏：
 
-- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.9.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，插车一次刷盘即可与主程序同步装好；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
+- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.10.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，插车一次刷盘即可与主程序同步装好；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
 - **方式二（SSH 单独安装）**：
   ```sh
   cd /tmp && tar -xf /media/sd1/touareg_cluster_v1.8.tar
