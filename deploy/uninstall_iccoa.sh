@@ -133,7 +133,11 @@ if [ "$RESTORE_ORIG_SI" = "1" ] && [ -f "$SI_ORIG" ] && [ -s "$SI_ORIG" ]; then
     fi
     echo "[RESTORED] $SI_JSON ($SYS_ROOT remounted RO)"
 elif [ -f "$SI_JSON" ]; then
-    echo "[CLEAN] Surgically stripping ONLY ICCOA 15 rules from $SI_JSON (preserving HiCar 0x12d1/0x339b & ## comments)"
+    STRIP_RTL=1
+    if [ -d "$APP_ROOT/eso/bin/apps/touareg_hicar" ]; then
+        STRIP_RTL=0
+    fi
+    echo "[CLEAN] Surgically stripping ICCOA rules from $SI_JSON (strip_rtl8761b=$STRIP_RTL, preserving HiCar 0x12d1/0x339b & ## comments)"
     ORIG_SI_CMTS=$(awk '/^[ \t]*##/ {c++} END {print c+0}' "$SI_JSON")
     ORIG_HICAR_RULES=$(awk '
     BEGIN { in_ign = 0; c = 0 }
@@ -146,7 +150,7 @@ elif [ -f "$SI_JSON" ]; then
     END { print c+0 }
     ' "$SI_JSON")
     rm -f "$TMP_SI_UN"
-    awk '
+    awk -v strip_rtl="$STRIP_RTL" '
     BEGIN { in_ign = 0; found_ign = 0; buf_n = 0 }
     /"ignoredDeviceList"[ \t]*:[ \t]*\[/ {
         line = $0; sub(/\r$/, "", line)
@@ -179,7 +183,8 @@ elif [ -f "$SI_JSON" ]; then
             index(low, "\"0x2717:*\"") > 0 || index(low, "\"0x2d95:*\"") > 0 ||
             index(low, "\"0x2a45:*\"") > 0 || index(low, "\"0x29a9:*\"") > 0 ||
             index(low, "\"0x351d:*\"") > 0 || index(low, "\"0x19d2:*\"") > 0 ||
-            index(low, "\"0x17ef:*\"") > 0) {
+            index(low, "\"0x17ef:*\"") > 0 ||
+            (strip_rtl == 1 && index(low, "\"0x0bda:0x8771\"") > 0)) {
             next
         }
         buf[++buf_n] = line

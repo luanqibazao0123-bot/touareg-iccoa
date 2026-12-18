@@ -1,6 +1,14 @@
 # 更新日志 (CHANGELOG)
 
-## v2.0.8 + 可选仪表投屏模块 v1.8.1 (2026-12-18)
+## v2.0.9 (2026-12-18)
+
+### 单 U 盘真正单步一次直装（修复 SWDL 隐患）
+
+- **[P0] 彻底重构 U 盘安装为单步一次直装（`deploy/modkit_usb/update_install.sh` + `deploy/install_iccoa.sh`）**：
+  - 将 Realtek RTL8761B 蓝牙棒规则 `"0x0bda:0x8771"` 直接并入 `install_iccoa.sh`（共 16 条规则：15 条主流安卓手机品牌 + 1 条蓝牙棒），**插 1 次 U 盘、写 1 次 NOR Flash、拷 1 次主程序即可一次性装完有线 + 无线双模**；
+  - 根除原两段式刷机中在 MH2p SWDL 最小系统环境下执行 `touareg_iccoacd --version` 可能因缺运行库报错中止、以及中途提前拉起后台守护进程的双重隐患（改由 `update_install.sh` 写盘前纯离线校验 ELF 魔数与 `FILE_SIZES`，并传递 `ICCOA_SKIP_EXEC=1 --no-reboot`）；
+  - 卸载脚本 `deploy/uninstall_iccoa.sh` 升级为智能清理：若车机未装 `touareg_hicar` 则一并移除 `"0x0bda:0x8771"` 恢复 100% 纯净原厂；若检测到无线 HiCar 共存则自动保留该规则，绝不误伤。
+- **单 U 盘发布包升级**：`tools/package_usb_modkit.py` 输出 `dist/touareg_iccoa_usb_v2.0.9.zip`（含 `未选模块/VW_ICCOA_Cluster/`）与 `dist/touareg_iccoa_uninstall_usb_v2.0.9.zip`，并新增完整历史版本归档表。
 
 ### 新增可选模块：液晶仪表投屏引擎（Display 4 Cluster Engine v1.8.1）
 

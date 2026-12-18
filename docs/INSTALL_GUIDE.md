@@ -109,7 +109,7 @@ touch /tmp/iccoa_stop
 
 若车机已安装上游 `a78c7/touareg-cn-carplay-mods` 的 `VW_HUD_3_CarPlayCluster` 仪表基座，可通过以下任一方式加装仪表投屏：
 
-- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.8.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，正常插车刷盘即可；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
+- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.9.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，插车一次刷盘即可与主程序同步装好；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
 - **方式二（SSH 单独安装）**：
   ```sh
   cd /tmp && tar -xf /media/sd1/touareg_cluster_v1.8.tar

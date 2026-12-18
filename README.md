@@ -1,6 +1,6 @@
 # Touareg ICCOA CarLink
 
-[![Release](https://img.shields.io/badge/release-v2.0.8-blue.svg)](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases)
+[![Release](https://img.shields.io/badge/release-v2.0.9-blue.svg)](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases)
 [![Platform](https://img.shields.io/badge/target-QNX%206.6%20ARMv7%20(MH2p)-0078D4.svg)](#系统架构)
 [![Java Bridge](https://img.shields.io/badge/OSGi%20Bridge-Java%201.4%20(IBM%20J9)-orange.svg)](#源码编译与测试)
 [![License](https://img.shields.io/badge/license-GPL--2.0-green.svg)](LICENSE)
@@ -35,10 +35,10 @@
 - **Tegra K1 硬件解码 + 原生视口融合**：
   - 完整实现 USB AOA 2.0 多路复用、ICCOA AUTH（ECDH P-256 + AES-128-GCM 加密认证与快速回连）、WFD RTSP (M1–M7 + M13 IDR 帧恢复) 与 MPEG-TS 流式解复用。
   - 直连 Tegra K1 H.264 硬件解码与 QNX Screen 原生图层，支持 `1664×736@30fps` 16 像素对齐显示，内建无损 IDR 快速同步与 800ms `VIEW_RECT(0)` 防抖，杜绝花屏与切屏闪烁。
-- **广谱手机品牌兼容（15 条 USB 放行规则）**：
-  - 支持三星（含 Galaxy S25/S26 Ultra ICCOA v1.7 协议兼容）、小米/红米、OPPO、一加、Realme、vivo/iQOO、荣耀、魅族、中兴、联想等支持 ICCOA CarLink 的机型。
+- **广谱手机品牌兼容（16 条 USB 放行规则）**：
+  - 支持三星（含 Galaxy S25/S26 Ultra ICCOA v1.7 协议兼容）、小米/红米、OPPO、一加、Realme、vivo/iQOO、荣耀、魅族、中兴、联想等支持 ICCOA CarLink 的机型，并原生内置 `0x0bda:0x8771` 蓝牙棒放行规则。
   - **绝对不触碰 Apple `0x05AC`**，原厂有线/无线 CarPlay 自动检测与 0ms 让位，拔出 iPhone 或退出 CarPlay 后自动恢复。
-- **有线 + 无线双模（v2.0.8）**：
+- **有线 + 无线双模（v2.0.9）**：
   - **有线**：原厂 USB 数据口 USB AOA 2.0 直连，延迟最低、最稳定，插线即用。
   - **无线**：内置 QNX 原生 USB-HCI 驱动，直驱 **Realtek RTL8761B（`0BDA:8771`）蓝牙棒**（开发实测设备：**奥睿科 ORICO BTA-508**）发送 BLE `0xFCFB` 广播 + GATT `UnionShare` 服务，把车机 5GHz Wi-Fi（`bcm0`）凭证交给手机，完成「蓝牙敲门 → 5GHz Wi-Fi 直连投屏」，音视频全程走车机原生硬解，零外接盒子；上车无感自动回连。
   - **共享蓝牙 Hub**（`:50441`）：单根 RTL8761B 蓝牙棒可同时服务无线 HiCar 与无线 ICCOA，互不冲突。
@@ -84,21 +84,21 @@ flowchart LR
 
 ## 快速安装（车机端）
 
-本项目在 **[Releases 页面](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.8)** 同时提供 **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）** 与 **SSH 手动安装包** 两种方式，均与原厂有线/无线 CarPlay 以及 `a78c7/touareg-cn-carplay-mods` 100% 独立共存：
+本项目在 **[Releases 页面](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.9)** 同时提供 **单 U 盘免拆直刷包（推荐，纯原厂车插 1 次盘即可一次刷完）** 与 **SSH 手动安装包** 两种方式，均与原厂有线/无线 CarPlay 以及 `a78c7/touareg-cn-carplay-mods` 100% 独立共存（历史版本归档见下方「[历史版本与演进](#历史版本与演进)」）：
 
 ### 方式一（推荐 · 纯原厂车也可直接刷）：单 U 盘免拆直刷
 
-下载 **[`touareg_iccoa_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_usb_v2.0.8.zip)**（已内置上游开源 `LawPaul/MH2p_SD_ModKit` 引导框架 + ICCOA v2.0.8 **有线 + 无线双模**全套程序与 `root` 开机自启守护，无需先装任何其他项目，也无需 SSH）：
+下载 **[`touareg_iccoa_usb_v2.0.9.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.9/touareg_iccoa_usb_v2.0.9.zip)**（已内置上游开源 `LawPaul/MH2p_SD_ModKit` 引导框架 + ICCOA v2.0.9 **有线 + 无线双模**单步直装程序、`root` 开机自启守护与可选仪表模块，无需先装任何其他项目，也无需 SSH）：
 
 1. **准备 U 盘**：容量 **≤ 32 GB**、格式为 **FAT32** 的普通 U 盘（勿用 exFAT / NTFS）；
 2. **解压到 U 盘根目录**：把压缩包内所有文件直接解压到 U 盘**第一层**，确保根目录直接可见 `Data/`、`Meta/`、`Mods/`、`未选模块/`、`Logs/`（不要多套一层文件夹；macOS 用户请删除自动生成的 `._*` 与 `.DS_Store`）；
    - **可选加装液晶仪表投屏**：与 [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods) 一致的勾选方式——将 U 盘 **`未选模块/VW_ICCOA_Cluster/`** 文件夹整体拖入 **`Mods/`** 目录后再插车刷盘，即可一次同步装好仪表投屏（需车机已安装 `VW_HUD_3_CarPlayCluster` 基座）；不拖入则默认装纯净中控版。
-3. **上车插盘自动安装**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 2–3 分钟，期间勿拔盘或熄火；脚本内置**两段式**安装：先装有线基座，再自动升级到 v2.0.8 无线双模）；
+3. **上车插盘自动安装（全程只需插 1 次 U 盘、一次刷成功）**：安全弹出 U 盘 → **发动车辆** → 插入**前排中控下方或扶手箱的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。等待约 10 秒车机自动进入刷机界面并重启安装（全程约 1–2 分钟，期间勿拔盘或熄火；单步一次写完 16 条 USB 规则与有线 + 无线双模程序，**无需反复插拔**）；
 4. **拔盘生效**：提示更新完成 / 移除介质后拔出 U 盘即可使用（勿把刷机 U 盘长期插在车上；刷机日志自动记录在 U 盘 `Logs/VW_ICCOA_CarLink.log`）。
 
-> **无线使用前置条件**：v2.0.8 无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）芯片的蓝牙棒**。**本项目开发与实车验证所用设备为「奥睿科 ORICO BTA-508」（RTL8761B 芯片、蓝牙 5.0），优先推荐同款**；同为 RTL8761B 芯片的绿联 CM390、TP-Link UB500 等棒子也可用（详见下方「无线适配」表格）。有线模式无需蓝牙棒，插线即用。无线 Wi-Fi 连接密码默认 **`123456`**（如手机提示手动输入 Wi-Fi 密码，请填 `123456`）。
+> **无线使用前置条件**：无线双模需在车机空闲 USB 口插入 **Realtek RTL8761B（`0BDA:8771`）芯片的蓝牙棒**。**本项目开发与实车验证所用设备为「奥睿科 ORICO BTA-508」（RTL8761B 芯片、蓝牙 5.0），优先推荐同款**；同为 RTL8761B 芯片的绿联 CM390、TP-Link UB500 等棒子也可用（详见下方「无线适配」表格）。有线模式无需蓝牙棒，插线即用。无线 Wi-Fi 连接密码默认 **`123456`**（如手机提示手动输入 Wi-Fi 密码，请填 `123456`）。
 
-> **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v2.0.8.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.8/touareg_iccoa_uninstall_usb_v2.0.8.zip)** 解压到 FAT32 U 盘插车刷一次即可恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
+> **单 U 盘一键无损卸载（恢复原厂）**：下载 **[`touareg_iccoa_uninstall_usb_v2.0.9.zip`](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v2.0.9/touareg_iccoa_uninstall_usb_v2.0.9.zip)** 解压到 FAT32 U 盘插车刷一次即可恢复原厂配置（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建一个空文件 `uninstall.txt` 重刷一次；若需连配对密钥一起清除，再新建空文件 `purge_keys.txt`）。
 
 ### 方式二（已有 SSH / Root Shell 的车友）：终端 `.tar` 安装或升级
 
@@ -110,11 +110,11 @@ tar -xf /media/sd1/touareg_iccoa_v2.0.8.tar
 sh /tmp/touareg_iccoa_v2.0/install_v20_wireless.sh
 ```
 
-> **v2.0.8 无线双模升级**：`install_v20_wireless.sh` 会从有线 v1.9.x / v2.0.x 幂等升级到 v2.0.8 双模（自动追加 `0x0bda:0x8771` 蓝牙棒规则，100% 保留 `##` 注释与 Apple `0x05ac`）。升级前请先插好 Realtek RTL8761B（`0BDA:8771`）蓝牙棒；完整升级说明见 [Release v2.0.8](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.8)。
+> **有线老版本 SSH 增量升级**：`install_v20_wireless.sh` 会从有线 v1.9.x / v2.0.x 幂等升级到双模版（自动追加 `0x0bda:0x8771` 蓝牙棒规则，100% 保留 `##` 注释与 Apple `0x05ac`）。
 
 安装脚本会自动完成：
 1. 首次备份原厂 `smartphone_integrator.json` 与 `bundles.properties` 至 `/mnt/persist_new/backup/`（永不覆盖原始备份）；
-2. 保留大众原厂 `##` 注释并幂等写入 15 条 ICCOA 品牌 USB 规则（绝不触碰 Apple `0x05AC`）；
+2. 保留大众原厂 `##` 注释并幂等写入 16 条 USB 放行规则（15 条手机品牌 + `0x0bda:0x8771` 蓝牙棒，绝不触碰 Apple `0x05AC`）；
 3. 分配独立不冲突的 OSGi 槽位（`>= 111`）并部署 `VWICCOABridge.jar` 与 `touareg_iccoacd`；
 4. 安装 `/mnt/ota/modkit/Mods/VW_ICCOA_CarLink/Persist/install.sh` 以 `root` 权限开机自启守护，校验全部尺寸无误后安全重启生效。
 
@@ -150,7 +150,7 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
   - **模式 2 · 全屏拉伸模式（`stretch_fill`）**：自动裁掉左侧 Dock 栏，按途锐 FPK 可视区 `(0, 84) 1920×555` 全宽沉浸铺满；保留桌面/应用双态智能渲染（待机桌面 1:1 居中 + 光学毛玻璃防图标拉扁，打开 App 后 `300ms` 缓动全宽铺满）；
   - **桌面专属防误触按键 + 自动记忆**：**仅在投屏待机桌面**按方向盘 **`▲` 或 `▼`** 键即可即时切换「原车双表盘居中 ↔ 全屏拉伸」，顶部弹出 2 秒中文提示条并持久化写入 `/mnt/persist_new/vw_iccoa/cluster_layout.state`（熄火重启自动恢复）；进入导航/音乐等 App 后按键完全忽略，杜绝行车切歌误触。
 - **安装方式（二选一）**：
-  - **单 U 盘勾选安装（免 SSH）**：解压 `touareg_iccoa_usb_v2.0.8.zip` 后，将 U 盘 `未选模块/VW_ICCOA_Cluster/` 拖入 `Mods/` 目录直接插车刷盘即可；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚；
+  - **单 U 盘勾选安装（免 SSH）**：解压 `touareg_iccoa_usb_v2.0.9.zip` 后，将 U 盘 `未选模块/VW_ICCOA_Cluster/` 拖入 `Mods/` 目录直接插车刷盘即可；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚；
   - **SSH 终端手动安装**：
 
 ```sh
@@ -248,6 +248,20 @@ python optional/cluster/tests/run_host_tests.py
 QNX_SYSROOT=/path/to/qnx-sysroot CLUSTER_SCREEN_INC=/path/to/screen_inc python optional/cluster/build_cluster_qnx.py
 python optional/cluster/package_cluster_v18.py
 ```
+
+---
+
+## 历史版本与演进
+
+完整变更明细请查阅 **[CHANGELOG.md](CHANGELOG.md)**；所有公开发布的历史版本与安装包均永久保留在 **[GitHub Releases](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases)**，车友可按需下载或回退：
+
+| 版本 | 发布日期 | 状态 | 核心特性与亮点 | 下载 / 标签 |
+| :--- | :---: | :---: | :--- | :---: |
+| **`v2.0.9`** | 2026-12-18 | **最新推荐** | **U 盘真正单步一次直装**（合并 16 条规则一次写 NOR Flash，根除 SWDL 刷机中途自检/拉进程隐患）+ **可选液晶仪表投屏模块 v1.8.1**（默认原车双表盘居中 + 桌面方向盘 `▲/▼` 一键切换全屏拉伸 + U 盘 `未选模块/` 勾选安装） | [Release v2.0.9](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.9) |
+| **`v2.0.8`** | 2026-12-17 | 历史版本 | 首个 **有线 + 无线双模** 正式版：原生 USB-HCI 直驱 Realtek RTL8761B 蓝牙棒（推荐奥睿科 BTA-508）BLE `0xFCFB` 敲门 + 车机 5GHz Wi-Fi 投屏 + 共享蓝牙 Hub `:50441` | [Release v2.0.8](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v2.0.8) |
+| **`v1.9.2`** | 2026-12-11 | 经典有线稳定版 | 纯有线推荐回退基线：`conn=112` 全车静音死锁双层自愈 + `AHUB MS_ENT=0` 自愈 + 开机迟到蓝牙 HFP 自动让位守卫 + 单 U 盘免拆刷机 | [Release v1.9.2](https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/tag/v1.9.2) |
+| `v1.9.0 – v1.9.1` | 2026-12 | 早期里程碑 | 4 路独立 48kHz 软件混音总线、Mode A（`MPL8/167 + MIC6`）蓝牙全双工通话与 `:6035` 音频焦点预绑定 | [CHANGELOG](CHANGELOG.md#v191) |
+| `v1.0 – v1.8` | 2026-11 – 12 | 早期里程碑 | QNX 6.6 ARMv7 原生 USB AOA 2.0 + ICCOA 协议栈、Tegra K1 H.264 硬解、15 品牌 USB 放行与原厂 CarPlay 零干扰共存 | [CHANGELOG](CHANGELOG.md#v10--v16) |
 
 ---
 

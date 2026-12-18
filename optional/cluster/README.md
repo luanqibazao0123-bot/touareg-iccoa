@@ -28,7 +28,7 @@
 
 本模块是对上游开源仪表基座的增强渲染引擎升级包，安装前需先确保车机已安装：
 
-1. **ICCOA CarLink 主程序**（本仓库 `v2.0.8` 或 `v1.9.x`）；
+1. **ICCOA CarLink 主程序**（本仓库 `v2.0.9` / `v2.0.8` / `v1.9.x`）；
 2. **Display 4 仪表基座**：上游开源项目 [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods) 中的 **`VW_HUD_3_CarPlayCluster`**（提供 `VWClusterNav*.jar` OSGi 桥接与 `clusterd` 开机自启挂钩）。
 
 > 安装脚本会在写盘前自动检测上述仪表基座；若尚未安装基座，会安全中止（U 盘模式则安全跳过），绝不会破坏车机环境。
@@ -39,7 +39,7 @@
 
 ### 方式一（推荐 · 免 SSH）：单 U 盘「未选模块」拖入即装
 
-在 `touareg_iccoa_usb_v2.0.8.zip` 解压后的 U 盘根目录中，已自带 `未选模块/VW_ICCOA_Cluster/`（与 `touareg-cn-carplay-mods` 完全一致的勾选体验）：
+在 `touareg_iccoa_usb_v2.0.9.zip` 解压后的 U 盘根目录中，已自带 `未选模块/VW_ICCOA_Cluster/`（与 `touareg-cn-carplay-mods` 完全一致的勾选体验）：
 
 1. 将 U 盘中的 **`未选模块/VW_ICCOA_Cluster/`** 文件夹整体拖入 **`Mods/`** 目录；
 2. 正常插车刷盘即可自动部署并开启仪表投屏（若车机尚未安装 `VW_HUD_3_CarPlayCluster` 基座，脚本会自动安全跳过并写入 `Logs/VW_ICCOA_Cluster.log`，绝不影响主程序安装）；

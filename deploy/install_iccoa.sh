@@ -1,6 +1,6 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink Safe Installer v1.9.3
-# Supports BOTH fresh install and seamless idempotent in-place upgrade from v1.0..v1.9.2 -> v1.9.3.
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink Safe Installer v2.0.9 (Single-Pass Dual-Mode)
+# Supports BOTH fresh stock-car install and seamless idempotent in-place upgrade -> v2.0.9 (Wired + Wireless).
 # Strict QNX 6.6 / P2878 safety rules:
 #   1. Pure POSIX sh + awk only (zero curl/nc/tr/dirname/sed -i/mktemp/json rewriters).
 #   2. Preserves VW '##' comments in /mnt/system/etc/eso/production/smartphone_integrator.json.
@@ -64,7 +64,7 @@ for arg in "$@"; do
 done
 
 echo "================================================================"
-echo " Touareg CR7 (P2878) ICCOA CarLink Safe Installer v1.9.3"
+echo " Touareg CR7 (P2878) ICCOA CarLink Safe Installer v2.0.9 (Dual-Mode)"
 echo " Source dir : $SRC"
 echo "================================================================"
 
@@ -213,7 +213,8 @@ BEGIN {
     want[13] = "0x351d:*"
     want[14] = "0x19d2:*"
     want[15] = "0x17ef:*"
-    want_n = 15
+    want[16] = "0x0bda:0x8771"
+    want_n = 16
 }
 /"ignoredDeviceList"[ \t]*:[ \t]*\[/ {
     line = $0; sub(/\r$/, "", line)
@@ -317,7 +318,8 @@ BEGIN {
     want[13] = "0x351d:*"
     want[14] = "0x19d2:*"
     want[15] = "0x17ef:*"
-    want_n = 15
+    want[16] = "0x0bda:0x8771"
+    want_n = 16
     apple_hit = 0
 }
 /"ignoredDeviceList"[ \t]*:[ \t]*\[/ { in_ign = 1; next }
@@ -338,17 +340,17 @@ END {
     print exact
 }
 ' "$TMP_SI")
-MAX_SI_LINES=$((ORIG_SI_LINES + 15))
+MAX_SI_LINES=$((ORIG_SI_LINES + 16))
 
 if [ "$NEW_SI_SIZE" -lt "$ORIG_SI_SIZE" ] || [ "$NEW_SI_LINES" -lt "$ORIG_SI_LINES" ] \
    || [ "$NEW_SI_LINES" -gt "$MAX_SI_LINES" ] || [ "$NEW_SI_CMTS" != "$ORIG_SI_CMTS" ] \
    || [ "$NEW_HICAR_RULES" != "$ORIG_HICAR_RULES" ] \
-   || [ "$SI_HITS" != "15" ]; then
-    echo "ABORT: smartphone_integrator.json pre-write check FAILED (sz=$NEW_SI_SIZE/$ORIG_SI_SIZE lines=$NEW_SI_LINES/$ORIG_SI_LINES cmts=$NEW_SI_CMTS/$ORIG_SI_CMTS hicar=$NEW_HICAR_RULES/$ORIG_HICAR_RULES hits=$SI_HITS/15)"
+   || [ "$SI_HITS" != "16" ]; then
+    echo "ABORT: smartphone_integrator.json pre-write check FAILED (sz=$NEW_SI_SIZE/$ORIG_SI_SIZE lines=$NEW_SI_LINES/$ORIG_SI_LINES cmts=$NEW_SI_CMTS/$ORIG_SI_CMTS hicar=$NEW_HICAR_RULES/$ORIG_HICAR_RULES hits=$SI_HITS/16)"
     rm -f "$TMP_SI"
     exit 1
 fi
-echo "[VERIFY OK] smartphone_integrator.json validated (lines=$ORIG_SI_LINES->$NEW_SI_LINES, ##_comments=$NEW_SI_CMTS, rules=15/15, hicar_rules=$NEW_HICAR_RULES preserved, apple_0x05ac=untouched)"
+echo "[VERIFY OK] smartphone_integrator.json validated (lines=$ORIG_SI_LINES->$NEW_SI_LINES, ##_comments=$NEW_SI_CMTS, rules=16/16 incl. RTL8761B, hicar_rules=$NEW_HICAR_RULES preserved, apple_0x05ac=untouched)"
 
 # ----------------------------------------------------------------
 # Step 3: Prepare independent non-conflicting bundles.properties slot
@@ -554,7 +556,7 @@ fi
 
 if [ "$SI_UNCHANGED" = "1" ]; then
     rm -f "$TMP_SI"
-    echo "[UNCHANGED] $SI_JSON already contains all 15 ICCOA multi-brand rules ($SYS_ROOT untouched)"
+    echo "[UNCHANGED] $SI_JSON already contains all 16 ICCOA + RTL8761B rules ($SYS_ROOT untouched)"
 else
     if [ "$SKIP_MOUNT" != "1" ]; then
         mount -uw "$SYS_ROOT" || {
@@ -711,12 +713,12 @@ else
 fi
 
 echo "================================================================"
-echo " INSTALL_OK: Touareg ICCOA CarLink v1.9.3 READY (OSGi slot $BID)"
+echo " INSTALL_OK: Touareg ICCOA CarLink v2.0.9 Dual-Mode READY (OSGi slot $BID)"
 echo " - Root Auto  : $MODKIT_STATUS"
+echo " - Dual Mode  : Wired USB AOA + Wireless RTL8761B (0x0bda:0x8771) BLE + bcm0 5GHz"
 echo " - HiCar Coex : 0x12D1/0x339B strictly ignored (zero-intrusion) + icon_on_mirrorlink bypass + VWHicarBridge untouched"
-echo " - Cluster V2 : /cluster_h264_shm (2,097,184 B) stretch_fill full-width + keep_video_in_bg=1"
-echo " - Audio/Call : 3-bus parallel mix + stuck-112/ms_ent=0 self-heal + late-BT HFP guard + /audio/force_release"
-echo " - Multi-Brand: Samsung/Xiaomi/OPPO/OnePlus/Realme/vivo/New-Honor/Meizu/ZTE/Lenovo (15 rules)"
+echo " - Audio/Call : 4-bus parallel mix + stuck-112/ms_ent=0 self-heal + late-BT HFP guard + /audio/force_release"
+echo " - Multi-Brand: Samsung/Xiaomi/OPPO/OnePlus/Realme/vivo/New-Honor/Meizu/ZTE/Lenovo + RTL8761B (16 rules)"
 echo " - CarPlay    : 0x05AC untouched; wired+wireless (/tmp/cl_status + DSICarplay + ASL 30s retry) yield active"
 echo " - Persist dir: $PERSIST_DIR (700 root:root)"
 echo " - Backups    : $SI_ORIG & $BP_ORIG"
@@ -730,5 +732,5 @@ if [ "$NO_REBOOT" = "0" ]; then
     echo gem-reset > /dev/ooc/system
 else
     echo "NOTE: --no-reboot specified. Please reboot head unit (echo gem-reset > /dev/ooc/system)"
-    echo "      to activate Touareg ICCOA CarLink v1.9.3 and ModKit root Persist autostart."
+    echo "      to activate Touareg ICCOA CarLink v2.0.9 Dual-Mode and ModKit root Persist autostart."
 fi

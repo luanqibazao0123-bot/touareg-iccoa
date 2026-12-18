@@ -2,19 +2,17 @@
 """
 Build & cryptographically audit standalone stock-car single-USB ModKit flash packages
 for VW Touareg CR7 (MH2p / QNX 6.6):
-  1. dist/touareg_iccoa_usb_v2.0.8.zip           (One-USB Install / Upgrade package)
-  2. dist/touareg_iccoa_uninstall_usb_v2.0.8.zip (One-USB Lossless Uninstall package)
+  1. dist/touareg_iccoa_usb_v2.0.9.zip           (One-USB Single-Pass Install / Upgrade package)
+  2. dist/touareg_iccoa_uninstall_usb_v2.0.9.zip (One-USB Lossless Uninstall package)
 
 Bundles unmodified upstream LawPaul/MH2p_SD_ModKit (CC BY-NC-SA 4.0) Data/ + Meta/
-alongside pure ICCOA CarLink v2.0.8 dual-mode payloads (GPL-2.0) with strict SHA-1,
+alongside pure ICCOA CarLink v2.0.9 dual-mode payloads (GPL-2.0) with strict SHA-1,
 Unix LF, QNX ELF ABI, Java 1.4 bytecode, shell syntax, and privacy verification gates.
 
-v2.0.8 USB flow is two-stage (stock car -> full dual-mode):
-  update_install.sh -> install_iccoa.sh (base: jar + binary + rules + bundle + persist)
-                     -> install_v20_wireless.sh (dual-mode: binary + RTL8761B BLE rule)
-The v2.0.8 wireless installer self-verifies its payload via FILE_SIZES + SHA256SUMS
-manifests generated here (touareg_iccoacd + install_v20_wireless.sh + rollback_v20_wireless.sh
-+ status_iccoa.sh). VWICCOABridge.jar remains Bundle-Version 1.9.3 (v2.0.8 is zero-touch on it).
+v2.0.9 USB flow is true single-pass (stock car -> full wired + wireless dual-mode in ONE flash):
+  update_install.sh -> verifies ELF/FILE_SIZES -> runs install_iccoa.sh ONCE (ICCOA_SKIP_EXEC=1 --no-reboot)
+  writing all 16 USB rules (15 phone brands + 0x0bda:0x8771 RTL8761B) to NOR Flash once.
+Optional Display 4 Cluster Engine v1.8.1 is bundled under 未选模块/VW_ICCOA_Cluster/.
 """
 
 import argparse
@@ -30,9 +28,8 @@ import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DIST_DIR = os.path.join(ROOT, "dist")
-VERSION = "2.0.8"
-# VWICCOABridge.jar is NOT bumped for v2.0.8 (install_v20_wireless.sh is zero-touch on it);
-# it stays at Bundle-Version 1.9.3. The package file names carry VERSION, the JAR check uses this.
+VERSION = "2.0.9"
+# VWICCOABridge.jar stays at Bundle-Version 1.9.3; package file names carry VERSION.
 JAR_BUNDLE_VERSION = "1.9.3"
 
 OUT_INSTALL_ZIP = os.path.join(DIST_DIR, f"touareg_iccoa_usb_v{VERSION}.zip")
@@ -282,14 +279,16 @@ def main() -> int:
     # so entries are bare file names. Format matches package_v20.py: "<size> <name>" /
     # "<sha256>  <name>". touareg_iccoacd here is the v2.0.8 dual-mode binary.
     v20_manifest_payloads = [
-        ("touareg_iccoacd",         bin_bytes),
-        ("install_v20_wireless.sh", sh_bytes["install_v20_wireless.sh"]),
-        ("rollback_v20_wireless.sh", sh_bytes["rollback_v20_wireless.sh"]),
+        ("touareg_iccoacd",          bin_bytes),
+        ("VWICCOABridge.jar",        jar_bytes),
+        ("install_iccoa.sh",         sh_bytes["install_iccoa.sh"]),
+        ("uninstall_iccoa.sh",       sh_bytes["uninstall_iccoa.sh"]),
         ("status_iccoa.sh",          sh_bytes["status_iccoa.sh"]),
+        ("modkit_persist_install.sh", sh_bytes["modkit_persist_install.sh"]),
     ]
     file_sizes_bytes = ("\n".join(f"{len(data)} {name}" for name, data in v20_manifest_payloads) + "\n").encode("utf-8")
     sha256sums_bytes = ("\n".join(f"{sha256_bytes(data)}  {name}" for name, data in v20_manifest_payloads) + "\n").encode("utf-8")
-    print(f"  [PASS] {'FILE_SIZES/SHA256SUMS':28s} generated ({len(v20_manifest_payloads)} v2.0.8 payload entries)")
+    print(f"  [PASS] {'FILE_SIZES/SHA256SUMS':28s} generated ({len(v20_manifest_payloads)} v{VERSION} single-pass payload entries)")
 
     gpl_license = open(os.path.join(ROOT, "LICENSE"), "rb").read()
     readme_usb_raw = open(os.path.join(ROOT, "deploy", "modkit_usb", "README_USB_CN.txt"), "rb").read()
