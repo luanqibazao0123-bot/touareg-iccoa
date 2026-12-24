@@ -130,6 +130,17 @@ sh /mnt/app/eso/bin/apps/touareg_iccoa/uninstall_iccoa.sh
 
 更多细节、运行时热开关与 `:6035` 音频自愈接口说明请查阅 **[docs/INSTALL_GUIDE.md](docs/INSTALL_GUIDE.md)**。
 
+### 遇到问题？先导出日志发给我，我来帮你看
+
+连接闪退、认证失败这类问题，光描述很难定位，日志里有完整记录。导出不用拆车、不用电脑、不用重启车机：
+
+1. 找一个空的 FAT32 U 盘（**不要用刷机盘**，插刷机盘会重新刷机），在根目录新建一个空文件夹，名字 `iccoa_logs`（全小写，里面不用放任何文件，它是触发导出的标记）。
+2. 先插线连手机，把问题复现一次（比如等它闪退、提示认证未通过）。
+3. 不要熄火、不要重启车机，把导出 U 盘插到前排另一个数据 USB 口，等十几秒拔下。待机状态也能导出，但导的是已有日志，所以必须先复现再导出。
+4. `iccoa_logs` 文件夹里会生成 `iccoa_debug.log` 等文件，把整个文件夹打包发到 [Issue](https://github.com/luanqibazao0123-bot/touareg-iccoa/issues)，并附上手机型号、系统版本、有线还是无线。
+
+只传这个文件夹里的文件，不要上传原厂备份文件（里面有车辆信息）。详细说明见 **[docs/log-export.md](docs/log-export.md)**。
+
 ---
 
 ## 可选模块：液晶仪表投屏引擎（Display 4 Cluster v1.8.1）
