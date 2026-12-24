@@ -123,6 +123,71 @@ compute_cooldown() {
     echo "$CD"
 }
 
+# USB log export: an empty top-level "iccoa_logs" folder on a FAT32 stick is
+# the trigger marker. On plug-in (and every 30s while present) copy the
+# runtime logs into it so owners can self-export and attach them to an Issue.
+# Never copies /mnt/persist_new (pairing keys / vehicle data).
+LAST_USB_EXPORT_DIR=""
+LAST_USB_EXPORT_AT=-999
+export_usb_logs_if_requested() {
+    FOUND_DIR=""
+    FOUND_MNT=""
+    for MNT in /fs/usb0_0 /fs/usb1_0 /fs/sda0 /fs/sdb0 /media/usb0 /media/usb1 /media/sd0 /media/sd1; do
+        if [ -d "$MNT/iccoa_logs" ]; then
+            FOUND_MNT="$MNT"
+            FOUND_DIR="$MNT/iccoa_logs"
+            break
+        fi
+    done
+
+    if [ -z "$FOUND_DIR" ]; then
+        LAST_USB_EXPORT_DIR=""
+        return
+    fi
+
+    if [ "$FOUND_DIR" = "$LAST_USB_EXPORT_DIR" ] && [ $((ELAPSED_SEC - LAST_USB_EXPORT_AT)) -lt 30 ]; then
+        return
+    fi
+
+    mount -uw "$FOUND_MNT" 2>/dev/null
+    if ! ( : > "$FOUND_DIR/.iccoa_write_chk" ) 2>/dev/null; then
+        log_sup "usb log export skipped: $FOUND_DIR not writable"
+        LAST_USB_EXPORT_DIR="$FOUND_DIR"
+        LAST_USB_EXPORT_AT="$ELAPSED_SEC"
+        return
+    fi
+    rm -f "$FOUND_DIR/.iccoa_write_chk" 2>/dev/null
+
+    for LF in \
+        /tmp/iccoa_debug.log \
+        /tmp/iccoa_root_sup.log \
+        /tmp/iccoa_persist_launch.log \
+        /tmp/iccoa_daemon.pid \
+        /tmp/iccoa_root_sup.pid; do
+        if [ -f "$LF" ]; then
+            cp -f "$LF" "$FOUND_DIR/${LF##*/}" 2>/dev/null
+        fi
+    done
+
+    [ -f /mnt/ota/modkit/Logs/_ModKit_Persist.log ] && cp -f /mnt/ota/modkit/Logs/_ModKit_Persist.log "$FOUND_DIR/modkit_persist.log" 2>/dev/null
+    [ -f /mnt/ota/modkit/Logs/VW_ICCOA_CarLink.log ] && cp -f /mnt/ota/modkit/Logs/VW_ICCOA_CarLink.log "$FOUND_DIR/modkit_iccoa_persist.log" 2>/dev/null
+
+    if [ -f "$APP_DIR/status_iccoa.sh" ]; then
+        sh "$APP_DIR/status_iccoa.sh" > "$FOUND_DIR/status_iccoa.txt" 2>&1
+    fi
+
+    {
+        echo "=== Touareg ICCOA Live USB Snapshot (t=${ELAPSED_SEC}s) ==="
+        date 2>/dev/null || true
+        echo "--- /tmp/iccoa_* ---"
+        ls -la /tmp/iccoa_* 2>&1 || true
+    } > "$FOUND_DIR/snapshot.txt" 2>/dev/null
+
+    LAST_USB_EXPORT_DIR="$FOUND_DIR"
+    LAST_USB_EXPORT_AT="$ELAPSED_SEC"
+    log_sup "usb log export -> $FOUND_DIR"
+}
+
 cleanup_sup() {
     CUR_SUP=$(read_pid_file "$SUP_PID_FILE")
     if [ "$CUR_SUP" = "$$" ]; then
@@ -222,6 +287,9 @@ while true; do
     [ -f "$DAEMON_PID_FILE" ] && chmod 644 "$DAEMON_PID_FILE" 2>/dev/null
     [ -f "$DEBUG_LOG" ] && chmod 644 "$DEBUG_LOG" 2>/dev/null
     [ -f /tmp/cluster_source.state ] && chmod 666 /tmp/cluster_source.state 2>/dev/null
+
+    # USB log export (works in standby too; reproduce first, then insert stick)
+    export_usb_logs_if_requested
 
     # 3a. Permanent disable kill-switch
     if [ -f "$DISABLE_FILE" ]; then
