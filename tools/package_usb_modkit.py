@@ -2,14 +2,14 @@
 """
 Build & cryptographically audit standalone stock-car single-USB ModKit flash packages
 for VW Touareg CR7 (MH2p / QNX 6.6):
-  1. dist/touareg_iccoa_usb_v2.0.12.zip           (One-USB Single-Pass Install / Upgrade package)
-  2. dist/touareg_iccoa_uninstall_usb_v2.0.12.zip (One-USB Lossless Uninstall package)
+  1. dist/touareg_iccoa_usb_v2.0.13.zip           (One-USB Single-Pass Install / Upgrade package)
+  2. dist/touareg_iccoa_uninstall_usb_v2.0.13.zip (One-USB Lossless Uninstall package)
 
 Bundles unmodified upstream LawPaul/MH2p_SD_ModKit (CC BY-NC-SA 4.0) Data/ + Meta/
-alongside pure ICCOA CarLink v2.0.12 dual-mode payloads (GPL-2.0) with strict SHA-1,
+alongside pure ICCOA CarLink v2.0.13 dual-mode payloads (GPL-2.0) with strict SHA-1,
 Unix LF, QNX ELF ABI, Java 1.4 bytecode, shell syntax, and privacy verification gates.
 
-v2.0.12 USB flow is true single-pass (stock car -> full wired 60fps + wireless dual-mode in ONE flash):
+v2.0.13 USB flow is true single-pass (stock car -> full wired 60fps + wireless dual-mode in ONE flash):
   update_install.sh -> verifies ELF/FILE_SIZES -> runs install_iccoa.sh ONCE (ICCOA_SKIP_EXEC=1 --no-reboot)
   writing all 16 USB rules (15 phone brands + 0x0bda:0x8771 RTL8761B) to NOR Flash once.
 Optional Display 4 Cluster Engine v1.8.1 is bundled under 未选模块/VW_ICCOA_Cluster/.
@@ -28,7 +28,7 @@ import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DIST_DIR = os.path.join(ROOT, "dist")
-VERSION = "2.0.12"
+VERSION = "2.0.13"
 # VWICCOABridge.jar stays at Bundle-Version 1.9.3; package file names carry VERSION.
 JAR_BUNDLE_VERSION = "1.9.3"
 
@@ -393,7 +393,7 @@ def main() -> int:
         "说明：\n"
         "- 默认保留 /mnt/persist_new/vw_iccoa 手机配对密钥（下次重装免重新配对）。\n"
         "- 如希望连同配对密钥一并彻底清除，请在 Mods/VW_ICCOA_CarLink/ 文件夹内新建一个名为 purge_keys.txt 的空文件再插车刷一次。\n"
-        "- v2.0.8 双模版会保留两条无害信息：smartphone_integrator.json 中的 0x0bda:0x8771 蓝牙规则\n"
+        f"- v{VERSION} 双模版会保留两条无害信息：smartphone_integrator.json 中的 0x0bda:0x8771 蓝牙规则\n"
         "  （仅让车机忽略 RTL8761B 蓝牙棒，不影响任何原厂功能）以及 /mnt/persist_new/backup/iccoa_pre_v20/\n"
         "  的升级前备份（供日后一键回滚）。如需彻底清除，可在卸载后用车机端脚本手动删除。\n"
     ).encode("utf-8")

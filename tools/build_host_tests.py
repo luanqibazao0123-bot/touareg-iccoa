@@ -299,8 +299,8 @@ def main():
             print(p.stdout, end="", flush=True)
             if p.stderr:
                 print(p.stderr, end="", file=sys.stderr, flush=True)
-            if p.returncode == 0 and "v2.0.12" not in p.stdout:
-                print("\n[FAIL] --version output missing 'v2.0.12'", file=sys.stderr, flush=True)
+            if p.returncode == 0 and "v2.0.13" not in p.stdout:
+                print("\n[FAIL] --version output missing 'v2.0.13'", file=sys.stderr, flush=True)
                 return 1
         else:
             print(f"[RUN SUITE] {name}", flush=True)

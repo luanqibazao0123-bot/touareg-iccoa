@@ -1,8 +1,8 @@
 # 大众途锐 CR7（MH2p QNX 6.6）ICCOA CarLink 安装与维护指南
 
 本指南适用于主程序与可选仪表扩展包：
-- **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）**：`touareg_iccoa_usb_v2.0.8.zip`（有线+无线双模）或 `touareg_iccoa_usb_v1.9.2.zip`（纯有线），均配套一键无损卸载包
-- **终端手动安装/升级包（适合已有 SSH 的车友）**：`touareg_iccoa_v2.0.8.tar` / `touareg_iccoa_v1.9.2.tar`
+- **单 U 盘免拆直刷包（推荐，纯原厂车可直接刷）**：`touareg_iccoa_usb_v2.0.13.zip`（有线 60fps + 无线双模）或 `touareg_iccoa_usb_v1.9.2.zip`（纯有线），均配套一键无损卸载包
+- **终端手动安装/升级包（适合已有 SSH 的车友）**：`touareg_iccoa_v2.0.13.tar` / `touareg_iccoa_v1.9.2.tar`
 - **可选液晶仪表投屏模块（Display 4 副屏联动）**：`touareg_cluster_v1.8.tar`（详见 [optional/cluster/README.md](../optional/cluster/README.md)）
 
 两种方式均仅包含 ICCOA CarLink 原生守护进程 `touareg_iccoacd`、OSGi 桥接 `VWICCOABridge.jar` 及安装维护脚本，零外部插件依赖。
@@ -20,21 +20,21 @@
 ## 二、方式 A：单 U 盘免拆直刷（纯原厂车 / 已改装车通用）
 
 1. 准备容量 **≤ 32 GB**、格式为 **FAT32** 的 U 盘。
-2. 下载 **`touareg_iccoa_usb_v1.9.2.zip`**，直接解压到 U 盘第一层根目录（根目录直接可见 `Data/`、`Meta/`、`Mods/`、`Logs/`；macOS 用户务必清除 `._*` 与 `.DS_Store`）。
-3. 发动车辆，将 U 盘插入**前排中控下方或扶手箱的数据 USB 口**（后排口仅充电不可用），等待约 10 秒车机自动进入更新界面并重启完成安装（全程约 2–3 分钟，切勿拔盘或熄火）。
+2. 下载 **`touareg_iccoa_usb_v2.0.13.zip`**，直接解压到 U 盘第一层根目录（根目录直接可见 `Data/`、`Meta/`、`Mods/`、`未选模块/`、`Logs/`；macOS 用户务必清除 `._*` 与 `.DS_Store`）。
+3. 发动车辆，将 U 盘插入**前排中控下方或扶手箱的数据 USB 口**（后排口仅充电不可用），等待约 10 秒车机自动进入更新界面并重启完成安装（全程约 1–2 分钟，切勿拔盘或熄火；单步一次写完有线 60fps + 无线双模）。
 4. 提示移除介质后拔出 U 盘即可生效，日志自动保存在 U 盘 `Logs/VW_ICCOA_CarLink.log` 与 `Logs/_ModKit_Update.log`。
-5. 如需无损恢复原厂，下载 **`touareg_iccoa_uninstall_usb_v1.9.2.zip`** 按同样步骤插车刷一次即可（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建空文件 `uninstall.txt` 重刷一次）。
+5. 如需无损恢复原厂，下载 **`touareg_iccoa_uninstall_usb_v2.0.13.zip`** 按同样步骤插车刷一次即可（或在安装盘 `Mods/VW_ICCOA_CarLink/` 内新建空文件 `uninstall.txt` 重刷一次）。
 
 ---
 
 ## 三、方式 B：车机终端一键安装 / 无损升级（适合已有 SSH）
 
-将 `touareg_iccoa_v1.9.2.tar` 拷贝至 SD 卡或 U 盘根目录（以 `/media/sd1` 为例，按车机实际挂载路径替换）：
+将 `touareg_iccoa_v2.0.13.tar` 拷贝至 SD 卡或 U 盘根目录（以 `/media/sd1` 为例，按车机实际挂载路径替换）：
 
 ```sh
 cd /tmp
-tar -xf /media/sd1/touareg_iccoa_v1.9.2.tar
-sh /tmp/touareg_iccoa_v1.9.2/install_iccoa.sh
+tar -xf /media/sd1/touareg_iccoa_v2.0.13.tar
+sh /tmp/touareg_iccoa_v2.0/install_v20_wireless.sh
 ```
 
 > 如暂不想自动重启，可附加 `--no-reboot` 参数；安装完成后再手动软重启以加载 `VWICCOABridge.jar`：
@@ -112,17 +112,26 @@ touch /tmp/iccoa_stop
 
 若车机已安装上游 `a78c7/touareg-cn-carplay-mods` 的 `VW_HUD_3_CarPlayCluster` 仪表基座，可通过以下任一方式加装仪表投屏：
 
-- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.10.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，插车一次刷盘即可与主程序同步装好；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
+- **方式一（U 盘勾选免 SSH）**：将 `touareg_iccoa_usb_v2.0.13.zip` 解压后 U 盘根目录的 **`未选模块/VW_ICCOA_Cluster/`** 拖入 **`Mods/`** 目录，插车一次刷盘即可与主程序同步装好；在 `Mods/VW_ICCOA_Cluster/` 内新建空文件 `rollback.txt` 重刷即可 U 盘一键回滚。
 - **方式二（SSH 单独安装）**：
   ```sh
   cd /tmp && tar -xf /media/sd1/touareg_cluster_v1.8.tar
   sh /tmp/touareg_cluster_v1.8/install_cluster_v18.sh
   ```
-- **日常使用**：默认开启**原车双表盘居中（`oem_dial`）**（去左侧 Dock、左右保留 `400px` 原车表盘、中央 `1120×555` 轻微拉伸居中）；**仅在投屏待机桌面**按方向盘 **`▲` 或 `▼`** 键可即时切换至**全屏拉伸模式（`stretch_fill`）**并自动记忆至 `/mnt/persist_new/vw_iccoa/cluster_layout.state`，进入导航/App 内按键锁定防误触。详细调参见 [`optional/cluster/README.md`](../optional/cluster/README.md)。
+- **日常使用与 `v25.4.3` 共存**：默认开启**原车双表盘居中（`oem_dial`）**（去左侧 Dock、左右保留 `400px` 原车表盘、中央 `1120×555` 轻微拉伸居中）；**仅在投屏待机桌面**按方向盘 **`▲` 或 `▼`** 键可即时切换至**全屏拉伸模式（`stretch_fill`）**并自动记忆至 `/mnt/persist_new/vw_iccoa/cluster_layout.state`，进入导航/App 内按键锁定防误触；与 `v25.4.3` 原有的「双击 OK」逻辑互不干扰。详细调参见 [`optional/cluster/README.md`](../optional/cluster/README.md)。
 
 ---
 
-## 六、一键无损卸载（恢复原厂）
+## 六、常见问题排查与自助导日志
+
+- **自助导出日志**：无 SSH 环境下，用另一只空 FAT32 U 盘在根目录新建空文件夹 `iccoa_logs`，复现问题后不熄火插前排另一数据口等待十几秒即可自动导出（详见 **[docs/log-export.md](log-export.md)**）。
+- **先连无线 ICCOA 再连 iPhone CarPlay 未自动切换**：请复现后导出 `iccoa_logs` 并在 Issue 中注明 iPhone 是**有线还是无线 CarPlay**。
+- **投屏成功但无声音**：按一下中控音量旋钮检查是否处于车机用户静音状态（`active=8 MUTE_USER`）。
+- **无线方案提醒**：本项目原生无线方案使用 Realtek RTL8761B 蓝牙棒（如奥睿科 BTA-508），不使用第三方「车联易 ICCOA 盒子」。
+
+---
+
+## 七、一键无损卸载（恢复原厂）
 
 ```sh
 # 默认卸载（保留 /mnt/persist_new/vw_iccoa 配对密钥，下次重装免重新配对）

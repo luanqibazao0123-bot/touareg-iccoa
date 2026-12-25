@@ -1,5 +1,21 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.13 (2026-12-25)
+
+### 文档、排查指引与全量 Issues 汇总发布版（基于 `v2.0.12` 稳定内核，零功能逻辑变更）
+
+- **同步版本标识与安装包**：将版本号统一推进至 `v2.0.13`，重新交叉编译打包发布全套单 U 盘直刷/卸载包与 SSH `.tar` 包；除版本宏 `ICCOA_DAEMON_VERSION` 外，守护进程与 Java 桥接核心功能逻辑与经实车验证的 `v2.0.12` 完全一致（不含未经实车日志验证的 CarPlay 让位行为改动，也不含尚未开发的 vivo 语音助手控车功能）。
+- **回应 Issue #2（vivo / iQOO OriginOS 6）**：
+  - 记录实车验证结果：**vivo X200 Pro mini（OriginOS 6，2023款途锐锐享）** 在 `v2.0.12` 修复 `CERT (57249)` 后已实测完全正常；
+  - 在 `README.md`、`docs/INSTALL_GUIDE.md` 与 U 盘 `使用说明.txt` 补充 FAQ：明确本项目原生无线方案基于 **Realtek RTL8761B 蓝牙棒**，不使用第三方“车联易 ICCOA 盒子”；提醒投屏无声时检查车机是否处于用户静音（`active=8 MUTE_USER`）；记录“vivo 语音助手控车”为待规划需求。
+- **回应 Issue #1（仪表投屏、双模式切换与 CarPlay 让位排查）**：
+  - 在 `README.md`、`docs/INSTALL_GUIDE.md` 与 U 盘 `使用说明.txt` 补充 **`未选模块/VW_ICCOA_Cluster/` 与 `v25.4.3` 共存及按键说明**（默认不安装，拖入 `Mods/` 后重刷；原双击 OK 逻辑不变；`▲ / ▼` 双模式切换仅在 ICCOA 待机桌面生效）；
+  - 记录 **三星 Z Fold 8**（2019款途锐 3.0T，`v2.0.10` 无线百度地图/QQ音乐/HUD 正常）实车验证；
+  - 明确先连无线 ICCOA 再连 iPhone CarPlay 未自动切换场景需收集日志定位，补充 `iccoa_logs` 导日志时注明 iPhone 是**有线还是无线 CarPlay** 的指引。
+- **修正过期文档链接**：将 `docs/INSTALL_GUIDE.md` 中残留的 `v1.9.2` / `v2.0.8` / `v2.0.10` 安装包名称统一更新至 `v2.0.13`，并补入 `docs/log-export.md` 自助导日志入口。
+
+---
+
 ## v2.0.12 (2026-12-25)
 
 ### vivo / iQOO（OriginOS 6）证书认证通道与全套专项加固（修复连接 10 秒闪退“认证未通过”）
