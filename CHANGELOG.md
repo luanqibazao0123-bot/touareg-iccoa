@@ -1,5 +1,30 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.12 (2026-12-25)
+
+### vivo / iQOO（OriginOS 6）证书认证通道与全套专项加固（修复连接 10 秒闪退“认证未通过”）
+
+- **[P0] 新增 `CERT (57249)` 车机证书 AES-128-GCM 加密认证通道（根治 vivo / iQOO OriginOS 6 连接 10 秒断联）**：
+  - 针对 vivo / iQOO OriginOS 6（实测定位如 vivo X200 Pro mini、iQOO 12 Pro）在 `AUTH (57209)` 通过后额外开启 `CERT (57249)` 通道并启动 10.000 秒 `CountDownLatch` 校验、超时即下发 `NotifyMirrorState(state=1)` 并提示「认证未通过断开投屏」的问题，正式实现 `UCarProto.CarCertificate`（`cat=6, method=1`）编解码与加密推送；
+  - 内置标准 ICCOA `ucarhusdk v1.5.3` RSA-2048 签名 `CarVerificationData`（2,120 B，并将默认 `ICCOA_DEFAULT_MODEL_ID` 对齐为 `"00010001"` 匹配 `vendor_id=0001 / product_id=0001`），支持 `<persist_dir>/car_cert.b64` 免重编译热覆盖；
+  - 无论 `CERT (57249)` 在 `AUTH` 之前还是之后建立，均在会话密钥就绪后立即发送加密证书；无线 `WIFI_DIRECT` 通道总线同步新增非致命 `CLI_IDX_CERT` 支持（仅在 `brand=vivo` 时按需探测连接，对三星/OPPO/小米无线零侵入）。
+- **[P0] vivo / iQOO（`0x2D95`）有线连接与交互专项加固**：
+  - **默认仅充电模式虚拟光驱（`0x08`）安全放行**：允许 `0x2D95`（vivo/iQOO）的虚拟驱动光驱接口进入只读 `AOA_GET_PROTOCOL(51)` 探测，三星 T7 SSD（`0x04E8`）与普通 U 盘继续 100% 严格拦截，Realtek `0x0BDA` 蓝牙棒继续严格忽略；
+  - **首次授权宽容窗口升级**：AOA 重试次数扩展至 `12` 次（约 60 秒覆盖解锁/弹窗确认），`AUTH` 完成前的 USB AOA 空闲看门狗自动放宽至 **30 秒**，认证通过后立即收紧回 12 秒；
+  - **全字母数字安全 USB PIN**：新建 `car_id.bin` 时自动避开 `+`/`/` 字符（已有 `car_id.bin` 原样保留，不破坏老车配对）；
+  - **UIBC 加密自适应 + 动态分辨率坐标映射**：解析 RTSP M4 `uibc_encrypted=true/false` 自动切换 AES-128-GCM 加密触控，触控坐标优先对齐 NVDEC 实时解码尺寸；
+  - **方向盘媒体/通话/返回按键走加密 `CONTROL(12) CUSTOM_KEY_EVENT`**：解决 vivo / iQOO OriginOS 6 静默丢弃 UIBC JSON 媒体切歌键的问题，并增加 80ms 防连击抖动与 `PLAY_PAUSE(85) → PLAY(126)/PAUSE(127)` 配对映射；
+  - **新增 `0x83` WFD LPCM 音频解码** 与 **500ms 无先导通道主动 AUTH 兜底**。
+- **继承 v2.0.11 自助排障能力**：完整保留 U 盘根目录新建空文件夹 `iccoa_logs` 插入自动导出日志功能。
+
+---
+
+## v2.0.11 (2026-12-25)
+
+- **新增 U 盘自助日志导出**：在空 U 盘根目录新建空文件夹 `iccoa_logs`，复现问题后不熄火插前排空余数据口约 15 秒自动导出全套运行日志与健康快照（详见 `docs/log-export.md`）。
+
+---
+
 ## v2.0.10 (2026-12-18)
 
 ### OPPO / 全机型有线音频零卡顿、60fps 流畅度与仪表低 CPU 优化

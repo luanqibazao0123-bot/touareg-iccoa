@@ -386,6 +386,72 @@ static void drain_adts_frames(iccoa_mpegts_t *ctx) {
     }
 }
 
+/* Decode WFD LPCM (stream_type=0x83, 16-bit Big-Endian PCM, optional 4B WFD 0xA0 sub-header)
+ * into host-endian S16_LE frames and emit via on_audio_lpcm_pcm(). */
+static void drain_lpcm_frames(iccoa_mpegts_t *ctx) {
+    if (ctx->aud_lpcm_hdr_pending) {
+        if (ctx->aud_buf_len < 4u) {
+            return;
+        }
+        /* Wi-Fi Display LPCM 4-byte private sub-header (Table 5-20):
+         *   [0]=0xA0 sub_stream_id, [1]=num_frame_headers, [2]=reserved,
+         *   [3]=quant(bits 7..6: 0=16-bit) | sr(bits 5..3: 1=44.1k, 2=48k) | ch(bits 2..0: 0=1ch, 1=2ch) */
+        uint8_t b0 = ctx->aud_buf[0];
+        uint8_t b3 = ctx->aud_buf[3];
+        uint8_t quant = (uint8_t)((b3 >> 6) & 0x03u);
+        uint8_t sf    = (uint8_t)((b3 >> 3) & 0x07u);
+        uint8_t ch_c  = (uint8_t)(b3 & 0x07u);
+        if (b0 == 0xA0u && quant == 0u && (sf == 1u || sf == 2u)) {
+            ctx->aud_lpcm_rate = (sf == 1u) ? 44100 : 48000;
+            ctx->aud_lpcm_ch   = (ch_c == 0u) ? 1 : 2;
+            size_t rem = ctx->aud_buf_len - 4u;
+            if (rem > 0u) {
+                memmove(ctx->aud_buf, ctx->aud_buf + 4u, rem);
+            }
+            ctx->aud_buf_len = rem;
+        } else {
+            if (ctx->aud_lpcm_rate <= 0) ctx->aud_lpcm_rate = 48000;
+            if (ctx->aud_lpcm_ch != 1 && ctx->aud_lpcm_ch != 2) ctx->aud_lpcm_ch = 2;
+        }
+        ctx->aud_lpcm_hdr_pending = 0;
+    }
+
+    int rate = (ctx->aud_lpcm_rate > 0) ? ctx->aud_lpcm_rate : 48000;
+    int ch   = (ctx->aud_lpcm_ch == 1) ? 1 : 2;
+    size_t bpf = (size_t)ch * 2u;
+    size_t total_frames = ctx->aud_buf_len / bpf;
+    if (total_frames == 0u) {
+        return;
+    }
+
+    size_t consumed_bytes = total_frames * bpf;
+    if (ctx->cfg.on_audio_lpcm_pcm) {
+        int16_t pcm_blk[512 * 2];
+        size_t done = 0u;
+        while (done < total_frames) {
+            size_t chunk = total_frames - done;
+            if (chunk > 512u) chunk = 512u;
+            size_t samples = chunk * (size_t)ch;
+            const uint8_t *src = ctx->aud_buf + done * bpf;
+            for (size_t i = 0; i < samples; i++) {
+                uint16_t be = (uint16_t)(((uint16_t)src[i * 2u] << 8) | (uint16_t)src[i * 2u + 1u]);
+                pcm_blk[i] = (int16_t)be;
+            }
+            ctx->stats.audio_lpcm_frames += (uint64_t)chunk;
+            ctx->cfg.on_audio_lpcm_pcm(ctx->cfg.user, rate, ch, pcm_blk, chunk, ctx->aud_pts_90k);
+            done += chunk;
+        }
+    } else {
+        ctx->stats.audio_lpcm_frames += (uint64_t)total_frames;
+    }
+
+    size_t rem = ctx->aud_buf_len - consumed_bytes;
+    if (rem > 0u) {
+        memmove(ctx->aud_buf, ctx->aud_buf + consumed_bytes, rem);
+    }
+    ctx->aud_buf_len = rem;
+}
+
 static void append_audio_es(iccoa_mpegts_t *ctx, const uint8_t *data, size_t len) {
     if (!data || len == 0) return;
     if (ctx->aud_pes_bounded) {
@@ -398,7 +464,11 @@ static void append_audio_es(iccoa_mpegts_t *ctx, const uint8_t *data, size_t len
         size_t space = sizeof(ctx->aud_buf) - ctx->aud_buf_len;
         if (space == 0) {
             /* Overflow protection: try draining, otherwise drop oldest half */
-            drain_adts_frames(ctx);
+            if (ctx->stats.audio_stream_type == ICCOA_TS_STREAM_WFD_LPCM) {
+                drain_lpcm_frames(ctx);
+            } else {
+                drain_adts_frames(ctx);
+            }
             space = sizeof(ctx->aud_buf) - ctx->aud_buf_len;
             if (space == 0) {
                 size_t drop = ctx->aud_buf_len / 2u;
@@ -413,8 +483,10 @@ static void append_audio_es(iccoa_mpegts_t *ctx, const uint8_t *data, size_t len
         data += cp;
         len -= cp;
 
-        /* Extract every complete ADTS frame immediately */
-        if (ctx->stats.audio_stream_type == ICCOA_TS_STREAM_AAC_ADTS || ctx->stats.audio_stream_type == 0u) {
+        /* Extract complete audio frames immediately */
+        if (ctx->stats.audio_stream_type == ICCOA_TS_STREAM_WFD_LPCM) {
+            drain_lpcm_frames(ctx);
+        } else if (ctx->stats.audio_stream_type == ICCOA_TS_STREAM_AAC_ADTS || ctx->stats.audio_stream_type == 0u) {
             drain_adts_frames(ctx);
         }
     }
@@ -427,7 +499,12 @@ static void feed_audio_ts_payload(iccoa_mpegts_t *ctx, int pusi,
 
     if (pusi) {
         /* Drain any complete frames left before starting new audio PES */
-        drain_adts_frames(ctx);
+        if (ctx->stats.audio_stream_type == ICCOA_TS_STREAM_WFD_LPCM) {
+            drain_lpcm_frames(ctx);
+            ctx->aud_lpcm_hdr_pending = 1;
+        } else {
+            drain_adts_frames(ctx);
+        }
         ctx->aud_pes_hdr_len = 0;
         ctx->aud_pes_hdr_need = 9u;
         ctx->aud_in_pes = 1;

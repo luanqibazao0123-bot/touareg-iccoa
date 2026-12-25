@@ -280,7 +280,8 @@ enum {
     CLI_IDX_SENSOR  = 2,
     CLI_IDX_RTSP    = 3,
     CLI_IDX_UIBC    = 4,
-    CLI_IDX_COUNT   = 5
+    CLI_IDX_CERT    = 5,
+    CLI_IDX_COUNT   = 6
 };
 
 typedef enum cli_state {
@@ -312,6 +313,7 @@ typedef struct wifi_cfg_stored {
     uint16_t control_port;
     uint16_t media_port;
     uint16_t sensor_port;
+    uint16_t cert_port;
     uint16_t rtsp_port;
     uint16_t uibc_port;
     uint16_t rtp_udp_port;
@@ -380,6 +382,7 @@ void iccoa_chan_bus_wifi_cfg_init(iccoa_chan_bus_wifi_cfg_t *cfg) {
     cfg->control_port               = ICCOA_PORT_CONTROL;
     cfg->media_port                 = ICCOA_PORT_MEDIA;
     cfg->sensor_port                = ICCOA_PORT_SENSOR;
+    cfg->cert_port                  = ICCOA_PORT_CERT;
     cfg->rtsp_port                  = ICCOA_PORT_RTSP;
     cfg->uibc_port                  = ICCOA_PORT_UIBC;
     cfg->rtp_udp_port               = ICCOA_PORT_RTP;
@@ -425,6 +428,7 @@ static void store_wifi_cfg(wifi_cfg_stored_t *dst, const iccoa_chan_bus_wifi_cfg
     dst->control_port               = c->control_port ? c->control_port : def.control_port;
     dst->media_port                 = c->media_port ? c->media_port : def.media_port;
     dst->sensor_port                = c->sensor_port ? c->sensor_port : def.sensor_port;
+    dst->cert_port                  = c->cert_port ? c->cert_port : def.cert_port;
     dst->rtsp_port                  = c->rtsp_port ? c->rtsp_port : def.rtsp_port;
     dst->uibc_port                  = c->uibc_port ? c->uibc_port : def.uibc_port;
     dst->rtp_udp_port               = (c->rtp_udp_port == 0u && c->ephemeral_server_ports) ? 0u : (c->rtp_udp_port ? c->rtp_udp_port : def.rtp_udp_port);
@@ -442,6 +446,7 @@ static int cli_index_for_port(int32_t logical_port) {
         case ICCOA_PORT_CONTROL: return CLI_IDX_CONTROL;
         case ICCOA_PORT_MEDIA:   return CLI_IDX_MEDIA;
         case ICCOA_PORT_SENSOR:  return CLI_IDX_SENSOR;
+        case ICCOA_PORT_CERT:    return CLI_IDX_CERT;
         case ICCOA_PORT_RTSP:    return CLI_IDX_RTSP;
         case ICCOA_PORT_UIBC:    return CLI_IDX_UIBC;
         default:                 return -1;
@@ -578,14 +583,16 @@ static void wifi_init_client_slots_locked(iccoa_chan_bus_t *bus) {
         { ICCOA_PORT_MEDIA,   ICCOA_VCH_MEDIA,   ICCOA_MUX_MSG_TYPE_UCAR, false },
         { ICCOA_PORT_SENSOR,  ICCOA_VCH_SENSOR,  ICCOA_MUX_MSG_TYPE_UCAR, false },
         { ICCOA_PORT_RTSP,    ICCOA_VCH_RTSP,    ICCOA_MUX_MSG_TYPE_RAW,  true  },
-        { ICCOA_PORT_UIBC,    ICCOA_VCH_UIBC,    ICCOA_MUX_MSG_TYPE_RAW,  false }
+        { ICCOA_PORT_UIBC,    ICCOA_VCH_UIBC,    ICCOA_MUX_MSG_TYPE_RAW,  false },
+        { ICCOA_PORT_CERT,    ICCOA_VCH_CERT,    ICCOA_MUX_MSG_TYPE_UCAR, false }
     };
     uint16_t rem_ports[CLI_IDX_COUNT] = {
         bus->wcfg.control_port,
         bus->wcfg.media_port,
         bus->wcfg.sensor_port,
         bus->wcfg.rtsp_port,
-        bus->wcfg.uibc_port
+        bus->wcfg.uibc_port,
+        bus->wcfg.cert_port
     };
     for (int i = 0; i < CLI_IDX_COUNT; i++) {
         bus->cli[i].logical_port     = k_defs[i].logical_port;
@@ -1598,8 +1605,8 @@ static int wifi_poll_once(iccoa_chan_bus_t *bus, uint32_t timeout_ms) {
     bool ev_rtp_udp        = false;
     bool ev_rtp_tcp_listen = false;
     bool ev_rtp_tcp_cli    = false;
-    bool ev_cli_rd[CLI_IDX_COUNT] = { false, false, false, false, false };
-    bool ev_cli_wr[CLI_IDX_COUNT] = { false, false, false, false, false };
+    bool ev_cli_rd[CLI_IDX_COUNT] = { false };
+    bool ev_cli_wr[CLI_IDX_COUNT] = { false };
 
 #ifdef _WIN32
     fd_set rfds, wfds, efds;
@@ -1652,8 +1659,8 @@ static int wifi_poll_once(iccoa_chan_bus_t *bus, uint32_t timeout_ms) {
         }
     }
 #else
-    struct pollfd pfds[10];
-    int map_kind[10];
+    struct pollfd pfds[5 + CLI_IDX_COUNT];
+    int map_kind[5 + CLI_IDX_COUNT];
     nfds_t nfds = 0u;
 
     /* map_kind: 0=auth_l, 1=auth_c, 2=rtp_udp, 3=rtp_tcp_l, 4=rtp_tcp_c, 10+i=cli[i] */

@@ -69,6 +69,7 @@ typedef enum iccoa_xport_mode {
 #define ICCOA_VCH_UIBC                       6u
 #define ICCOA_VCH_MEDIA                      7u
 #define ICCOA_VCH_SENSOR                     8u
+#define ICCOA_VCH_CERT                       9u
 
 /* ============================================================================
  * 2. Configuration, Callbacks & Statistics
@@ -85,6 +86,7 @@ typedef struct iccoa_chan_bus_wifi_cfg {
     uint16_t    control_port;               /* 0 -> 57219 */
     uint16_t    media_port;                 /* 0 -> 57229 */
     uint16_t    sensor_port;                /* 0 -> 57239 */
+    uint16_t    cert_port;                  /* 0 -> 57249 (optional vivo/iQOO CarCertificate) */
     uint16_t    rtsp_port;                  /* 0 -> 7236 */
     uint16_t    uibc_port;                  /* 0 -> 4321 */
     uint16_t    rtp_udp_port;               /* 0 -> 15550 (or ephemeral if ephemeral_server_ports) */

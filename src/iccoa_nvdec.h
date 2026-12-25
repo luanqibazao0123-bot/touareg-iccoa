@@ -133,6 +133,8 @@ void iccoa_nvdec_set_fill_mode(iccoa_nvdec_t *ctx, iccoa_fill_mode_t fill);
 void iccoa_nvdec_set_target_fps(iccoa_nvdec_t *ctx, int fps);
 bool iccoa_nvdec_get_dst_rect(const iccoa_nvdec_t *ctx, int *x, int *y, int *w, int *h);
 void iccoa_nvdec_get_stats(const iccoa_nvdec_t *ctx, iccoa_nvdec_stats_t *out);
+void iccoa_nvdec_set_test_geometry(iccoa_nvdec_t *ctx, int dec_w, int dec_h,
+                                   int dst_x, int dst_y, int dst_w, int dst_h);
 
 #ifdef __cplusplus
 }

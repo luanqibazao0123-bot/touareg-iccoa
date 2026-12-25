@@ -1623,18 +1623,34 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
 
         iccoa_session_destroy(sess);
 
-        /* Also verify 12-second read idle watchdog triggers reset_device() self-healing! */
+        /* Verify 30s pre-AUTH watchdog tolerance (OriginOS 6 consent popup) AND 12s post-AUTH watchdog! */
         pipe.connected   = true;
         pipe.reset_calls = 0;
         iccoa_session_t *wd_sess = iccoa_session_create(tr, &sopts);
         CHECK(wd_sess != NULL);
         uint64_t t0 = iccoa_mux_get_last_rx_ms(iccoa_session_get_mux(wd_sess));
-        CHECK(iccoa_session_tick(wd_sess, t0 + 11000u) == ICCOA_OK);
+        CHECK(iccoa_session_tick(wd_sess, t0 + 12500u) == ICCOA_OK);
         CHECK(pipe.reset_calls == 0);
-        CHECK(iccoa_session_tick(wd_sess, t0 + 12500u) == ICCOA_ERR_TIMEOUT);
+        CHECK(iccoa_session_tick(wd_sess, t0 + 29000u) == ICCOA_OK);
+        CHECK(pipe.reset_calls == 0);
+        CHECK(iccoa_session_tick(wd_sess, t0 + 30500u) == ICCOA_ERR_TIMEOUT);
         CHECK(pipe.reset_calls == 1);
         CHECK(!iccoa_session_is_alive(wd_sess));
         iccoa_session_destroy(wd_sess);
+
+        /* Post-AUTH watchdog tightens back to 12s */
+        pipe.connected   = true;
+        pipe.reset_calls = 0;
+        iccoa_session_t *wd_post = iccoa_session_create(tr, &sopts);
+        CHECK(wd_post != NULL);
+        iccoa_mux_set_auth_confirmed(iccoa_session_get_mux(wd_post), true);
+        t0 = iccoa_mux_get_last_rx_ms(iccoa_session_get_mux(wd_post));
+        CHECK(iccoa_session_tick(wd_post, t0 + 11000u) == ICCOA_OK);
+        CHECK(pipe.reset_calls == 0);
+        CHECK(iccoa_session_tick(wd_post, t0 + 12500u) == ICCOA_ERR_TIMEOUT);
+        CHECK(pipe.reset_calls == 1);
+        CHECK(!iccoa_session_is_alive(wd_post));
+        iccoa_session_destroy(wd_post);
 
         /* P1-2 regression: Truncated mid-frame (half header & half payload) MUST exit on watchdog
          * timeout + trigger reset_device() instead of looping forever in mux_read_exact()! */
@@ -1679,9 +1695,9 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
  * ============================================================================ */
 
 static void test_suite_v11_aoa_wire_and_urb_validation(void) {
-    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.10") == 0);
-    CHECK(strcmp(ICCOA_VERSION, "2.0.10") == 0);
-    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.10") == 0);
+    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.12") == 0);
+    CHECK(strcmp(ICCOA_VERSION, "2.0.12") == 0);
+    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.12") == 0);
     CHECK(strcmp(iccoa_err_str(ICCOA_ERR_USB_UNPLUGGED), "USB_UNPLUGGED") == 0);
     CHECK(strcmp(ICCOA_SDK_VERSION, "v1.5.1-touareg-qnx") == 0);
     CHECK(ICCOA_MPEGTS_IDLE_FLUSH_MS == 150u);
@@ -1711,7 +1727,7 @@ static void test_suite_v11_aoa_wire_and_urb_validation(void) {
     CHECK(ICCOA_AOA_BEFORE_START_MS == 20u);
     CHECK(ICCOA_AOA_HOLD_AFTER_START_MS == 300u);
     CHECK(ICCOA_AOA_RETRY_INTERVAL_MS == 5000u);
-    CHECK(ICCOA_AOA_MAX_ATTEMPTS == 5u);
+    CHECK(ICCOA_AOA_MAX_ATTEMPTS == 12u);
 
     /* Verify ALL 6 bRequest=52 strings carry mandatory trailing '\0' (wire_len == strlen + 1, OEM gal @ 0x11b56c) */
     iccoa_config_t cfg;
@@ -1810,10 +1826,10 @@ static void test_suite_v11_aoa_probe_scheduler(void) {
     CHECK(job.attempts == 1u && job.iface_count == 3u && job.vid == 0x04E8u && job.pid == 0x6860u);
     CHECK(!iccoa_aoa_probe_schedule_pop_due(&sched, 1400u, &job, &idx)); /* already in_progress */
 
-    /* Complete attempts 1..5, each spaced 5000ms apart */
+    /* Complete attempts 1..ICCOA_AOA_MAX_ATTEMPTS (12), each spaced 5000ms apart */
     uint64_t t = 1800u; /* attempt 1 completed after ~100ms ctrl + 300ms hold */
     iccoa_aoa_probe_schedule_complete(&sched, 0, 4, 1, t, ICCOA_AOA_PROBE_RES_SENT);
-    for (uint32_t att = 2u; att <= 5u; att++) {
+    for (uint32_t att = 2u; att <= ICCOA_AOA_MAX_ATTEMPTS; att++) {
         CHECK(iccoa_aoa_probe_schedule_next_wait_ms(&sched, t, &wait_ms));
         CHECK(wait_ms == 5000u);
         CHECK(!iccoa_aoa_probe_schedule_pop_due(&sched, t + 4999u, &job, &idx));
@@ -1824,19 +1840,19 @@ static void test_suite_v11_aoa_probe_scheduler(void) {
                                                  : ICCOA_AOA_PROBE_RES_SENT;
         iccoa_aoa_probe_schedule_complete(&sched, 0, 4, 1, t, r);
     }
-    /* After 5th attempt completes, slot MUST deactivate (no 6th attempt) */
+    /* After final attempt completes, slot MUST deactivate */
     CHECK(iccoa_aoa_probe_schedule_pending_count(&sched) == 0u);
     CHECK(!iccoa_aoa_probe_schedule_pop_due(&sched, t + 100000u, &job, &idx));
 
     /* Scenario B: 18D1:2D0x AOA attach cancels pending retry immediately */
-    CHECK(iccoa_aoa_probe_schedule_enqueue(&sched, &s26u_if0, 50000u, &is_new) == ICCOA_OK && is_new);
-    CHECK(iccoa_aoa_probe_schedule_pop_due(&sched, 50400u, &job, &idx));
-    iccoa_aoa_probe_schedule_complete(&sched, 0, 4, 1, 50800u, ICCOA_AOA_PROBE_RES_SENT);
+    CHECK(iccoa_aoa_probe_schedule_enqueue(&sched, &s26u_if0, 100000u, &is_new) == ICCOA_OK && is_new);
+    CHECK(iccoa_aoa_probe_schedule_pop_due(&sched, 100400u, &job, &idx));
+    iccoa_aoa_probe_schedule_complete(&sched, 0, 4, 1, 100800u, ICCOA_AOA_PROBE_RES_SENT);
     CHECK(iccoa_aoa_probe_schedule_pending_count(&sched) == 1u);
     CHECK(iccoa_aoa_probe_schedule_cancel_all(&sched) == 1u);
     CHECK(iccoa_aoa_probe_schedule_pending_count(&sched) == 0u);
     CHECK(!iccoa_aoa_probe_schedule_is_active(&sched, 0, 4, 1));
-    CHECK(!iccoa_aoa_probe_schedule_pop_due(&sched, 60000u, &job, &idx));
+    CHECK(!iccoa_aoa_probe_schedule_pop_due(&sched, 110000u, &job, &idx));
 
     /* Scenario C: Unplug cancels matching device (even mid-probe) without hurting other slots,
      * and PERMANENT_SKIP (e.g. pure UMASS SSD) drops immediately with zero retries */
@@ -4607,9 +4623,319 @@ static void test_suite_v18_call_routing_mute_sync_and_usb_unplug(void) {
     }
 }
 
+static int test_b64_val(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+    if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+    if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static bool test_b64_decode(const uint8_t *in, size_t in_len,
+                            uint8_t *out, size_t out_cap, size_t *out_len) {
+    if (!in || !out || !out_len || (in_len % 4u) != 0u) return false;
+    size_t o = 0u;
+    for (size_t i = 0u; i < in_len; i += 4u) {
+        int a = test_b64_val(in[i]);
+        int b = test_b64_val(in[i + 1u]);
+        int c = (in[i + 2u] == '=') ? -2 : test_b64_val(in[i + 2u]);
+        int d = (in[i + 3u] == '=') ? -2 : test_b64_val(in[i + 3u]);
+        if (a < 0 || b < 0 || c == -1 || d == -1) return false;
+        if (o >= out_cap) return false;
+        out[o++] = (uint8_t)((a << 2) | (b >> 4));
+        if (c >= 0) {
+            if (o >= out_cap) return false;
+            out[o++] = (uint8_t)(((b & 0x0F) << 4) | (c >> 2));
+            if (d >= 0) {
+                if (o >= out_cap) return false;
+                out[o++] = (uint8_t)(((c & 0x03) << 6) | d);
+            }
+        }
+    }
+    *out_len = o;
+    return true;
+}
+
+static bool test_parse_i8_json_array(const char *json, const char *key,
+                                     uint8_t *out, size_t out_cap, size_t *out_len) {
+    const char *p = strstr(json, key);
+    if (!p) return false;
+    p = strchr(p, '[');
+    if (!p) return false;
+    p++;
+    size_t n = 0u;
+    while (*p != '\0' && *p != ']') {
+        while (*p == ' ' || *p == ',') p++;
+        if (*p == ']') break;
+        char *endp = NULL;
+        long v = strtol(p, &endp, 10);
+        if (endp == p || v < -128L || v > 127L) return false;
+        if (n >= out_cap) return false;
+        out[n++] = (uint8_t)(int8_t)v;
+        p = endp;
+    }
+    if (*p != ']') return false;
+    *out_len = n;
+    return true;
+}
+
+static void test_suite_vivo_cert_57249_and_originos6_compat(void) {
+    /* ---- 13a. vivo/iQOO (0x2D95) UMASS CD-ROM AOA probe allowed; Samsung T7 SSD (0x04E8) strictly blocked ---- */
+    {
+        const uint8_t umass_only[1] = { 0x08u };
+        CHECK(iccoa_usb_vid_allows_umass_aoa_probe(0x2D95u) == true);
+        CHECK(iccoa_usb_vid_allows_umass_aoa_probe(0x04E8u) == false);
+        CHECK(iccoa_usb_should_probe_aoa(0x2D95u, 0x6012u, 0x00u, umass_only, 1u) == true);
+        CHECK(iccoa_usb_should_probe_aoa(0x04E8u, 0x6860u, 0x00u, umass_only, 1u) == false);
+        CHECK(iccoa_usb_should_probe_aoa(0x0BDAu, 0x8771u, 0xE0u, NULL, 0u) == false);
+    }
+
+    const char *pdir = "build/test_cert57249_persist";
+    const char *custom_cert_path = "build/test_cert57249_persist/car_cert.b64";
+#ifdef _WIN32
+    (void)_mkdir("build");
+    (void)_mkdir(pdir);
+#else
+    (void)mkdir("build", 0755);
+    (void)mkdir(pdir, 0755);
+#endif
+    remove("build/test_cert57249_persist/car_id.bin");
+    remove("build/test_cert57249_persist/car_key.bin");
+    remove("build/test_cert57249_persist/peers.bin");
+    remove(custom_cert_path);
+
+    /* ---- 13b. Exact vivo/iQOO OriginOS 6 timeline: AUTH CONFIRMED -> CERT(57249) opens ---- */
+    {
+        iccoa_config_t cfg;
+        iccoa_config_init_defaults(&cfg);
+        snprintf(cfg.persist_dir, sizeof(cfg.persist_dir), "%s", pdir);
+
+        iccoa_crypto_ctx_t cc, pc;
+        CHECK(iccoa_crypto_init(&cc, pdir) == ICCOA_OK);
+        CHECK(iccoa_crypto_init(&pc, NULL) == ICCOA_OK);
+        CHECK(iccoa_crypto_load_or_create_identity(&cc, &cfg) == ICCOA_OK);
+
+        mock_aoa_pipe_t pipe;
+        pipe_init(&pipe);
+        iccoa_transport_t tr = { &g_mock_pipe_ops, &pipe };
+        iccoa_session_config_t sopts;
+        memset(&sopts, 0, sizeof(sopts));
+        sopts.cfg                  = &cfg;
+        sopts.crypto               = &cc;
+        sopts.disable_bridge_flags = true;
+
+        iccoa_session_t *sess = iccoa_session_create(tr, &sopts);
+        CHECK(sess != NULL);
+
+        /* Pre-AUTH idle watchdog is extended to 30s, then tightens to 12s after AUTH */
+        CHECK(iccoa_mux_get_effective_idle_timeout(iccoa_session_get_mux(sess)) == ICCOA_USB_PREAUTH_IDLE_TIMEOUT_MS);
+
+        uint8_t sk[16];
+        uint32_t ch_ctrl = 0u;
+        CHECK(v14_do_auth_and_control(sess, &pipe, &cfg, &pc, false, false, sk, &ch_ctrl));
+        CHECK(iccoa_mux_get_effective_idle_timeout(iccoa_session_get_mux(sess)) == ICCOA_USB_IDLE_TIMEOUT_MS);
+
+        /* Non-vivo baseline: CERT(57249) not opened yet -> cert_tx MUST be 0 */
+        iccoa_session_stats_t st;
+        iccoa_session_get_stats(sess, &st);
+        CHECK(st.cert_tx == 0u);
+
+        /* vivo X200 Pro mini / iQOO opens CERT(57249) as SERVER right after AUTH+CONTROL */
+        phone_send_ch1_create(&pipe, ICCOA_PORT_CERT, -1, ICCOA_MUX_SOCK_TYPE_SERVER, ICCOA_MUX_MSG_TYPE_UCAR);
+        drain_car_poll(sess);
+
+        uint32_t ch_cert = 0u;
+        uint8_t cert_wire[4600];
+        size_t cert_wire_len = 0u;
+        uint32_t rch = 0u;
+        uint8_t rbuf[4600];
+        size_t rlen = 0u;
+        while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {
+            if (rch == ICCOA_MUX_CH_CONTROL_MUX && rlen == 10u) {
+                iccoa_mux_create_sock_msg_t cm;
+                CHECK(iccoa_mux_unpack_create_sock(rbuf, &cm) == ICCOA_OK);
+                if (cm.port == ICCOA_PORT_CERT && cm.socket_type == ICCOA_MUX_SOCK_TYPE_CLIENT) {
+                    ch_cert = (uint32_t)cm.channel_id;
+                }
+            } else if (ch_cert != 0u && rch == ch_cert) {
+                CHECK(rlen <= sizeof(cert_wire));
+                memcpy(cert_wire, rbuf, rlen);
+                cert_wire_len = rlen;
+            }
+        }
+        CHECK(ch_cert != 0u);
+        CHECK(cert_wire_len > ICCOA_UCAR_HEADER_SIZE);
+
+        /* Verify exact 20B UCar header wire bytes */
+        CHECK(cert_wire[12] == 0x02u);
+        CHECK(cert_wire[13] == 0x06u);
+        CHECK(cert_wire[14] == 0x00u && cert_wire[15] == 0x01u);
+
+        iccoa_ucar_header_t chdr;
+        CHECK(iccoa_ucar_unpack_header(cert_wire, &chdr) == ICCOA_OK);
+        CHECK(chdr.source      == ICCOA_SRC_CAR);
+        CHECK(chdr.category    == ICCOA_CAT_CERT);
+        CHECK(chdr.method      == ICCOA_CERT_METHOD_CERTIFICATE);
+        CHECK(chdr.data_format == ICCOA_FMT_PB3);
+        CHECK(chdr.msg_type    == ICCOA_MSG_SEND);
+
+        uint8_t dec_pkt[4600];
+        size_t dec_len = 0u;
+        CHECK(iccoa_ucar_decrypt_message(sk, cert_wire, cert_wire_len,
+                                         dec_pkt, sizeof(dec_pkt), &dec_len) == ICCOA_OK);
+        CHECK(dec_len > ICCOA_UCAR_HEADER_SIZE);
+
+        /* Decode UCarProto.CarCertificate -> exact 2,120 B official ccd.data */
+        iccoa_pb_car_certificate_t cert_pb;
+        CHECK(iccoa_pb_decode_car_certificate(dec_pkt + ICCOA_UCAR_HEADER_SIZE,
+                                              dec_len - ICCOA_UCAR_HEADER_SIZE,
+                                              &cert_pb) == ICCOA_OK);
+        CHECK(cert_pb.content != NULL && cert_pb.content_len == 2120u);
+
+        static const uint8_t k_expect_ccd_sha256[32] = {
+            0x90u, 0xb0u, 0xa1u, 0xb0u, 0xd4u, 0xc7u, 0xe4u, 0x71u,
+            0xa8u, 0x6bu, 0xf7u, 0xc7u, 0x09u, 0x88u, 0x32u, 0x07u,
+            0x17u, 0x50u, 0x67u, 0x39u, 0x67u, 0xefu, 0xc6u, 0x50u,
+            0xdbu, 0xe6u, 0xd5u, 0xa3u, 0x81u, 0x58u, 0x46u, 0x65u
+        };
+        uint8_t got_sha256[32];
+        CHECK(iccoa_crypto_sha256(cert_pb.content, cert_pb.content_len, got_sha256) == ICCOA_OK);
+        CHECK(memcmp(got_sha256, k_expect_ccd_sha256, 32u) == 0);
+
+        uint8_t outer_json[4096];
+        size_t outer_len = 0u;
+        CHECK(test_b64_decode(cert_pb.content, cert_pb.content_len,
+                              outer_json, sizeof(outer_json) - 1u, &outer_len));
+        CHECK(outer_len == 1589u);
+        outer_json[outer_len] = '\0';
+        const char *ojs = (const char *)outer_json;
+        CHECK(strstr(ojs, "\"version\":1") != NULL);
+        CHECK(strstr(ojs, "\"cryptoConfigIndex\":\"o-5T4plzjMmcilZs\"") != NULL);
+        CHECK(strstr(ojs, "\"signAlgorithm\":\"SHA256withRSA\"") != NULL);
+
+        uint8_t inner_bytes[512];
+        size_t inner_len = 0u;
+        CHECK(test_parse_i8_json_array(ojs, "\"content\":", inner_bytes, sizeof(inner_bytes) - 1u, &inner_len));
+        CHECK(inner_len == 147u);
+        inner_bytes[inner_len] = '\0';
+        const char *ijs = (const char *)inner_bytes;
+        CHECK(strstr(ijs, "\"vendor_id\":\"0001\"") != NULL);
+        CHECK(strstr(ijs, "\"product_id\":\"0001\"") != NULL);
+        CHECK(strcmp(cfg.model_id, "00010001") == 0);
+
+        uint8_t sig_bytes[320];
+        size_t sig_len = 0u;
+        CHECK(test_parse_i8_json_array(ojs, "\"signature\":", sig_bytes, sizeof(sig_bytes), &sig_len));
+        CHECK(sig_len == 256u);
+
+        iccoa_session_get_stats(sess, &st);
+        CHECK(st.cert_tx == 1u);
+
+        /* Steering wheel MEDIA_NEXT (87) must route via encrypted CONTROL(12), not UIBC JSON */
+        iccoa_session_on_key_event(sess, ICCOA_KEY_ACTION_CLICK, ICCOA_KEYCODE_MEDIA_NEXT,
+                                   ICCOA_KEY_SRC_KEYPANEL, 120, 0);
+        int next_ctrl_cnt = 0;
+        while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {
+            if (rch == ch_ctrl &&
+                iccoa_ucar_decrypt_message(sk, rbuf, rlen, dec_pkt, sizeof(dec_pkt), &dec_len) == ICCOA_OK &&
+                iccoa_ucar_unpack_header(dec_pkt, &chdr) == ICCOA_OK &&
+                chdr.method == ICCOA_CTRL_CUSTOM_KEY_EVENT) {
+                iccoa_pb_custom_key_event_t kev;
+                if (iccoa_pb_decode_custom_key_event(dec_pkt + 20u, dec_len - 20u, &kev) == ICCOA_OK &&
+                    kev.keycode == ICCOA_KEYCODE_MEDIA_NEXT) {
+                    next_ctrl_cnt++;
+                }
+            }
+        }
+        CHECK(next_ctrl_cnt == 2);
+
+        iccoa_session_destroy(sess);
+        pipe_free(&pipe);
+        iccoa_crypto_free(&cc);
+        iccoa_crypto_free(&pc);
+    }
+
+    /* ---- 13c. Out-of-order: CERT(57249) opened BEFORE AUTH CONFIRMED + custom car_cert.b64 override ---- */
+    {
+        const char *custom_b64 = "eyJ2ZXJzaW9uIjoxfQ==\r\n";
+        FILE *cfp = fopen(custom_cert_path, "wb");
+        CHECK(cfp != NULL);
+        CHECK(fwrite(custom_b64, 1u, strlen(custom_b64), cfp) == strlen(custom_b64));
+        fclose(cfp);
+
+        iccoa_config_t cfg;
+        iccoa_config_init_defaults(&cfg);
+        snprintf(cfg.persist_dir, sizeof(cfg.persist_dir), "%s", pdir);
+
+        iccoa_crypto_ctx_t cc, pc;
+        CHECK(iccoa_crypto_init(&cc, pdir) == ICCOA_OK);
+        CHECK(iccoa_crypto_init(&pc, NULL) == ICCOA_OK);
+        CHECK(iccoa_crypto_load_or_create_identity(&cc, &cfg) == ICCOA_OK);
+
+        mock_aoa_pipe_t pipe;
+        pipe_init(&pipe);
+        iccoa_transport_t tr = { &g_mock_pipe_ops, &pipe };
+        iccoa_session_config_t sopts;
+        memset(&sopts, 0, sizeof(sopts));
+        sopts.cfg                  = &cfg;
+        sopts.crypto               = &cc;
+        sopts.disable_bridge_flags = true;
+
+        iccoa_session_t *sess = iccoa_session_create(tr, &sopts);
+        CHECK(sess != NULL);
+
+        phone_send_ch1_create(&pipe, ICCOA_PORT_CERT, -1, ICCOA_MUX_SOCK_TYPE_SERVER, ICCOA_MUX_MSG_TYPE_UCAR);
+        drain_car_poll(sess);
+        uint32_t ch_cert = iccoa_mux_get_channel_for_port(iccoa_session_get_mux(sess), ICCOA_PORT_CERT);
+        CHECK(ch_cert != 0u);
+        iccoa_session_stats_t st;
+        iccoa_session_get_stats(sess, &st);
+        CHECK(st.cert_tx == 0u);
+
+        uint32_t rch = 0u; uint8_t rbuf[4600]; size_t rlen = 0u;
+        while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {
+            CHECK(rch != ch_cert);
+        }
+
+        uint8_t sk[16];
+        uint32_t ch_ctrl = 0u;
+        CHECK(v14_do_auth_and_control(sess, &pipe, &cfg, &pc, false, true, sk, &ch_ctrl));
+
+        iccoa_session_get_stats(sess, &st);
+        CHECK(st.cert_tx == 1u);
+
+        bool got_custom_cert = false;
+        while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {
+            if (rch != ch_cert) continue;
+            uint8_t dec_pkt[512];
+            size_t dec_len = 0u;
+            CHECK(iccoa_ucar_decrypt_message(sk, rbuf, rlen, dec_pkt, sizeof(dec_pkt), &dec_len) == ICCOA_OK);
+            iccoa_pb_car_certificate_t cert_pb;
+            CHECK(iccoa_pb_decode_car_certificate(dec_pkt + ICCOA_UCAR_HEADER_SIZE,
+                                                  dec_len - ICCOA_UCAR_HEADER_SIZE,
+                                                  &cert_pb) == ICCOA_OK);
+            CHECK(cert_pb.content_len == 20u);
+            CHECK(memcmp(cert_pb.content, "eyJ2ZXJzaW9uIjoxfQ==", 20u) == 0);
+            got_custom_cert = true;
+        }
+        CHECK(got_custom_cert == true);
+
+        iccoa_session_destroy(sess);
+        pipe_free(&pipe);
+        iccoa_crypto_free(&cc);
+        iccoa_crypto_free(&pc);
+    }
+
+    remove(custom_cert_path);
+    remove("build/test_cert57249_persist/car_id.bin");
+    remove("build/test_cert57249_persist/car_key.bin");
+    remove("build/test_cert57249_persist/peers.bin");
+}
+
 int main(void) {
     (void)iccoa_log_init(NULL, ICCOA_LOG_WARN, false);
-    printf("=== touareg-iccoa v1.9.3 End-to-End S26U (3.2.00.38) Integration Test ===\n");
+    printf("=== touareg-iccoa v2.0.12 End-to-End S26U + vivo/iQOO (OriginOS 6) Integration Test ===\n");
     RUN_SUITE(test_suite_usb_filters_and_aoa_serial);
     RUN_SUITE(test_suite_e2e_s26u_full_session_and_quick_reconnect);
     RUN_SUITE(test_suite_v11_aoa_wire_and_urb_validation);
@@ -4622,6 +4948,7 @@ int main(void) {
     RUN_SUITE(test_suite_v15_idr_view_debounce_and_usb_stability);
     RUN_SUITE(test_suite_v16_pcm_faad2_silence_watchdog_and_zombie_reset);
     RUN_SUITE(test_suite_v18_call_routing_mute_sync_and_usb_unplug);
+    RUN_SUITE(test_suite_vivo_cert_57249_and_originos6_compat);
     printf("=== Summary: %d passed, %d failed ===\n", g_suite_pass, g_suite_fail);
     iccoa_log_close();
     return (g_suite_fail == 0) ? 0 : 1;

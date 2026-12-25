@@ -56,6 +56,11 @@ typedef void (*iccoa_mpegts_aud_flush_cb_t)(void *user, int from_idle_timeout);
 /* Single standalone ADTS AAC frame callback (guaranteed 1 complete ADTS frame per invocation) */
 typedef void (*iccoa_mpegts_audio_adts_cb_t)(void *user, const uint8_t *adts_frame, size_t frame_len, int64_t pts_90k);
 
+/* Optional WFD LPCM (stream_type=0x83, 16-bit BE -> LE S16 PCM) callback */
+typedef void (*iccoa_mpegts_audio_lpcm_cb_t)(void *user, int sample_rate, int channels,
+                                             const int16_t *pcm_s16le, size_t num_frames,
+                                             int64_t pts_90k);
+
 /* Optional PMT lock/change notification callback */
 typedef void (*iccoa_mpegts_pmt_cb_t)(void *user, uint16_t video_pid, uint8_t video_type,
                                       uint16_t audio_pid, uint8_t audio_type);
@@ -67,6 +72,7 @@ typedef struct {
     iccoa_mpegts_video_cb_t      on_video_bytes;
     iccoa_mpegts_aud_flush_cb_t  on_video_flush_aud;
     iccoa_mpegts_audio_adts_cb_t on_audio_adts_frame;
+    iccoa_mpegts_audio_lpcm_cb_t on_audio_lpcm_pcm;
     iccoa_mpegts_pmt_cb_t        on_pmt_update;
     iccoa_mpegts_video_loss_cb_t on_video_loss;
     void                        *user;
@@ -94,6 +100,7 @@ typedef struct {
     uint64_t audio_pes_packets;
     uint64_t audio_adts_frames;
     uint64_t audio_adts_resyncs;
+    uint64_t audio_lpcm_frames;
     uint16_t pmt_pid;
     uint16_t video_pid;
     uint16_t audio_pid;
@@ -156,6 +163,9 @@ typedef struct {
     int      aud_pes_bounded;
     size_t   aud_pes_rem;
     int64_t  aud_pts_90k;
+    int      aud_lpcm_hdr_pending;
+    int      aud_lpcm_rate;
+    int      aud_lpcm_ch;
     uint8_t  aud_buf[ICCOA_MPEGTS_AUDIO_BUF_CAP];
     size_t   aud_buf_len;
 } iccoa_mpegts_t;

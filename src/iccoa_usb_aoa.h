@@ -74,7 +74,7 @@ extern "C" {
 #define ICCOA_AOA_BEFORE_START_MS     20u   /* Delay after final bRequest=52 before bRequest=53 */
 #define ICCOA_AOA_HOLD_AFTER_START_MS 300u  /* Keep usbd_attach handle resident after bRequest=53 */
 #define ICCOA_AOA_RETRY_INTERVAL_MS   5000u /* Auto-retry every 5s if device stays non-AOA */
-#define ICCOA_AOA_MAX_ATTEMPTS        5u    /* Up to 5 attempts (supports unlock-after-plug) */
+#define ICCOA_AOA_MAX_ATTEMPTS        12u   /* Up to 12 attempts (~60s window for OriginOS 6 unlock/consent) */
 #define ICCOA_AOA_PROBE_MAX_SLOTS     8u
 #define ICCOA_AOA_MAX_IFACES_PER_SLOT 4u
 
@@ -161,10 +161,18 @@ bool iccoa_usb_is_strictly_ignored_vid(uint16_t vid);
  * strictly excludes Apple 0x05AC, Huawei 0x12D1, and Honor HiCar 0x339B). */
 bool iccoa_usb_is_supported_phone_vid(uint16_t vid);
 
+/* Returns true if VID is a phone-only vendor whose default charge-only mode may expose
+ * a built-in driver CD-ROM (Mass Storage 0x08, e.g. vivo/iQOO 0x2D95) and thus should be
+ * allowed into read-only AOA_GET_PROTOCOL(51) probing. Strictly FALSE for Samsung 0x04E8
+ * (shares VID with T7 SSD / USB flash drives) and all unknown/storage VIDs. */
+bool iccoa_usb_vid_allows_umass_aoa_probe(uint16_t vid);
+
 /* Returns true if the enumerated USB device should be probed with AOA 51/52/53.
  * Strictly rejects Apple (0x05AC), Huawei HiCar (0x12D1), Honor HiCar (0x339B),
  * USB Hubs (class 0x09), already-AOA devices, and pure Mass Storage devices
- * (every interface has bInterfaceClass == 0x08, e.g. Samsung T7 SSD / USB flash drives). */
+ * (every interface has bInterfaceClass == 0x08, e.g. Samsung T7 SSD / USB flash drives),
+ * except phone-only vendors such as vivo/iQOO (0x2D95) whose charge-only virtual CD-ROM
+ * responds safely to read-only AOA_GET_PROTOCOL(51). */
 bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
                                 uint8_t dev_class,
                                 const uint8_t *iface_classes, size_t num_ifaces);
@@ -522,6 +530,8 @@ int  iccoa_mux_request_channel(iccoa_mux_t *mux, int32_t port, uint8_t msg_type)
 void iccoa_mux_set_auth_gate(iccoa_mux_t *mux, bool require_auth);
 void iccoa_mux_set_auth_confirmed(iccoa_mux_t *mux, bool confirmed);
 void iccoa_mux_set_control_ready(iccoa_mux_t *mux, bool ready);
+void iccoa_mux_set_preauth_idle_timeout(iccoa_mux_t *mux, uint32_t preauth_timeout_ms);
+uint32_t iccoa_mux_get_effective_idle_timeout(const iccoa_mux_t *mux);
 bool iccoa_mux_is_port_deferred(iccoa_mux_t *mux, int32_t port);
 int  iccoa_mux_activate_deferred_port(iccoa_mux_t *mux, int32_t port);
 int  iccoa_mux_activate_all_deferred(iccoa_mux_t *mux);

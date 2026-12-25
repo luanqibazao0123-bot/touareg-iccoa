@@ -43,8 +43,15 @@ extern "C" {
 #define ICCOA_AUDIO_WD_L2_COOLDOWN_MS   60000u
 #define ICCOA_AUDIO_WD_L2_MAX_ATTEMPTS  2u
 #define ICCOA_AUDIO_WD_L2_TX_FLUSH_MS   50u
+#define ICCOA_KEYCODE_BACK              4
+#define ICCOA_KEYCODE_CALL              5
+#define ICCOA_KEYCODE_ENDCALL           6
+#define ICCOA_KEYCODE_MEDIA_PLAY_PAUSE  85
+#define ICCOA_KEYCODE_MEDIA_NEXT        87
+#define ICCOA_KEYCODE_MEDIA_PREVIOUS    88
 #define ICCOA_KEYCODE_MEDIA_PLAY        126
 #define ICCOA_KEYCODE_MEDIA_PAUSE       127
+#define ICCOA_KEY_DEBOUNCE_MS           80u
 
 /* Cold-start [16, 59] window-switch grace period before VIEW_RECT(0) triggers Background */
 #define ICCOA_VIEW_COLD_GRACE_MS       4000u
@@ -60,6 +67,10 @@ extern "C" {
 
 /* v1.7 Cluster SHM IDR request file poll cadence (100-200ms) */
 #define ICCOA_CLUSTER_IDR_POLL_MS      150u
+
+/* P0-2 (vivo/iQOO OriginOS 6 compat): proactive AUTH(57209)->RTP(15550) fallback delay
+ * when peer does not pre-announce RTSP(7236)/UIBC(4321) immediately on AOA connect */
+#define ICCOA_SESS_AUTH_FALLBACK_MS    500u
 
 typedef enum iccoa_session_state {
     ICCOA_SESS_IDLE           = 0,
@@ -94,6 +105,7 @@ typedef struct iccoa_session_options {
     const char           *idr_req_path; /* NULL -> "/tmp/iccoa_idr_req" */
     uint32_t              usb_idle_timeout_ms; /* 0 -> 12000ms */
     uint32_t              heartbeat_ms;        /* 0 -> 2000ms */
+    uint32_t              auth_fallback_delay_ms;/* 0 -> ICCOA_SESS_AUTH_FALLBACK_MS (500ms) */
     uint32_t              view_grace_ms;       /* 0 -> ICCOA_VIEW_COLD_GRACE_MS (4000ms) */
     uint32_t              view_hide_debounce_ms;/* 0 -> ICCOA_VIEW_HIDE_DEBOUNCE_MS (800ms) */
     bool                  disable_bridge_flags;/* true to skip creating /tmp flags */
@@ -152,10 +164,16 @@ typedef struct iccoa_session_stats {
     uint64_t              mic_packets_tx;
     uint64_t              media_packets_rx;
     uint64_t              sensor_packets_tx;
+    uint64_t              cert_tx;
+    uint64_t              cert_rx;
     uint64_t              day_night_tx;
     uint64_t              fg_bg_tx;
     uint64_t              custom_keys_tx;
     uint64_t              uibc_events_tx;
+    uint64_t              uibc_encrypted_tx;
+    bool                  uibc_encrypted;
+    int                   uibc_video_w;
+    int                   uibc_video_h;
     uint64_t              rtsp_msgs_rx;
     uint64_t              rtsp_msgs_tx;
     uint64_t              idr_reqs_tx;

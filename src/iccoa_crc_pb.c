@@ -1354,3 +1354,41 @@ int iccoa_pb_decode_sensor_light(const uint8_t *data, size_t len, iccoa_pb_senso
     }
     return ICCOA_OK;
 }
+
+/* ============================================================================
+ * 7. CERT Messages (cat = 6, port = 57249)
+ * ============================================================================ */
+
+int iccoa_pb_encode_car_certificate(const iccoa_pb_car_certificate_t *msg,
+                                    uint8_t *out, size_t cap, size_t *out_len) {
+    if (!msg || (!out && cap > 0)) return ICCOA_ERR_INVAL;
+    iccoa_pb_writer_t w;
+    iccoa_pb_w_init(&w, out, cap);
+    iccoa_pb_w_bytes(&w, 1, msg->content, msg->content_len);
+    return pb_finish_write(&w, out_len);
+}
+
+int iccoa_pb_decode_car_certificate(const uint8_t *data, size_t len,
+                                    iccoa_pb_car_certificate_t *msg) {
+    if (!msg || (!data && len > 0)) return ICCOA_ERR_INVAL;
+    memset(msg, 0, sizeof(*msg));
+    iccoa_pb_reader_t r;
+    iccoa_pb_r_init(&r, data, len);
+    while (!iccoa_pb_r_eof(&r)) {
+        uint32_t fn = 0; uint8_t wt = 0;
+        int rc = iccoa_pb_r_tag(&r, &fn, &wt);
+        if (rc != ICCOA_OK) return rc;
+        switch (fn) {
+            case 1:
+                PB_EXPECT_WT(wt, ICCOA_PB_WT_LEN);
+                rc = iccoa_pb_r_bytes(&r, &msg->content, &msg->content_len);
+                if (rc != ICCOA_OK) return rc;
+                break;
+            default:
+                rc = iccoa_pb_r_skip(&r, wt);
+                if (rc != ICCOA_OK) return rc;
+                break;
+        }
+    }
+    return ICCOA_OK;
+}

@@ -73,6 +73,11 @@ enum {
     ICCOA_AUTH_METHOD_CONFIRM  = 3
 };
 
+/* CERT methods (cat = ICCOA_CAT_CERT = 6, port = 57249) */
+enum {
+    ICCOA_CERT_METHOD_CERTIFICATE = 1
+};
+
 /* CONTROL methods (cat = ICCOA_CAT_CONTROL = 1) */
 enum {
     ICCOA_CTRL_HEARTBEAT                  = 1,
@@ -589,6 +594,16 @@ int iccoa_pb_decode_sensor_gear_info(const uint8_t *data, size_t len, iccoa_pb_s
 
 int iccoa_pb_encode_sensor_light(const iccoa_pb_sensor_light_t *msg, uint8_t *out, size_t cap, size_t *out_len);
 int iccoa_pb_decode_sensor_light(const uint8_t *data, size_t len, iccoa_pb_sensor_light_t *msg);
+
+/* --- CERT (cat=6, port=57249) --- */
+
+typedef struct iccoa_pb_car_certificate {
+    const uint8_t *content;              /* #1 bytes (UTF-8 Base64 of CarVerificationData JSON) */
+    size_t         content_len;
+} iccoa_pb_car_certificate_t;
+
+int iccoa_pb_encode_car_certificate(const iccoa_pb_car_certificate_t *msg, uint8_t *out, size_t cap, size_t *out_len);
+int iccoa_pb_decode_car_certificate(const uint8_t *data, size_t len, iccoa_pb_car_certificate_t *msg);
 
 #ifdef __cplusplus
 }

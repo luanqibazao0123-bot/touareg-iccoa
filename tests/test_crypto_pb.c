@@ -154,7 +154,36 @@ static void test_config_pin_and_aoa_serial(void) {
 
     char serial[128];
     CHECK(iccoa_config_format_aoa_serial(&cfg, serial, sizeof(serial)) > 0);
-    CHECK(strcmp(serial, "010203040506;00000000;VW Touareg;AQIDBAUG;1.5;0000") == 0);
+    CHECK(strcmp(serial, "010203040506;00010001;VW Touareg;AQIDBAUG;1.5;0000") == 0);
+
+    /* Safe car_id PIN generator: 100% alphanumeric [0-9A-Za-z] (no '+'/'/') */
+    CHECK(iccoa_usb_pin_is_alnum("AQIDBAUG") == true);
+    CHECK(iccoa_usb_pin_is_alnum("AB+CD/EF") == false);
+    {
+        iccoa_crypto_ctx_t safe_ctx;
+        CHECK(iccoa_crypto_init(&safe_ctx, NULL) == ICCOA_OK);
+        for (int k = 0; k < 32; k++) {
+            uint8_t gid[6];
+            char gpin[9];
+            CHECK(iccoa_crypto_generate_safe_car_id(&safe_ctx, gid) == ICCOA_OK);
+            iccoa_crypto_calc_usb_pin(gid, gpin);
+            CHECK(iccoa_usb_pin_is_alnum(gpin) == true);
+        }
+        iccoa_crypto_free(&safe_ctx);
+    }
+
+    /* CarCertificate PB3 round-trip (cat=6, port=57249) */
+    {
+        const char *sample = "eyJ2ZXJzaW9uIjoxfQ==";
+        iccoa_pb_car_certificate_t in_c = { (const uint8_t *)sample, strlen(sample) };
+        uint8_t enc[64];
+        size_t enc_len = 0;
+        CHECK(iccoa_pb_encode_car_certificate(&in_c, enc, sizeof(enc), &enc_len) == ICCOA_OK);
+        iccoa_pb_car_certificate_t out_c;
+        CHECK(iccoa_pb_decode_car_certificate(enc, enc_len, &out_c) == ICCOA_OK);
+        CHECK(out_c.content_len == strlen(sample));
+        CHECK(memcmp(out_c.content, sample, out_c.content_len) == 0);
+    }
 
     /* Test UTF-8 truncation >16B (Chinese chars are 3B each) */
     snprintf(cfg.short_name, sizeof(cfg.short_name), "%s", "\xE5\xA4\xA7\xE4\xBC\x97\xE9\x80\x94\xE9\x94\x90P2878\xE8\xBD\xA6\xE6\x9C\xBA");

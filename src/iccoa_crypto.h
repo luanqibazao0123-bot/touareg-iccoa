@@ -113,6 +113,12 @@ uint64_t iccoa_crypto_get_peers_gen(const iccoa_crypto_ctx_t *ctx);
 /* Wired PIN = Base64(car_id_6b) -> 8 ASCII chars + NUL */
 void iccoa_crypto_calc_usb_pin(const uint8_t car_id_6b[6], char out_pin[9]);
 
+/* Generate a 6-byte car_id whose standard Base64(car_id_6b) USB PIN is guaranteed
+ * to contain ONLY [0-9A-Za-z] (no '+', '/', '='), preventing strict OEM PIN parsers
+ * (e.g. vivo/iQOO OriginOS 6) from rejecting newly persisted head units while keeping
+ * 100% compatibility with existing car_id.bin files and Base64(car_id) contract. */
+int  iccoa_crypto_generate_safe_car_id(iccoa_crypto_ctx_t *ctx, uint8_t out_car_id[6]);
+
 /* SHA-256 over up to 2 concatenated chunks */
 int  iccoa_crypto_sha256(const uint8_t *data, size_t len, uint8_t out[ICCOA_SHA256_LEN]);
 int  iccoa_crypto_sha256_concat2(const uint8_t *a, size_t a_len,

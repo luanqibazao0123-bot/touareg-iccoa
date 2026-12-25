@@ -190,6 +190,8 @@ struct iccoa_session {
     bool                  alive;
     bool                  disconnected_by_peer;
     bool                  requested_auth_rtp;
+    uint64_t              created_ms;
+    uint32_t              auth_fallback_delay_ms;
 
     /* Session key snapshot (valid once auth.confirmed == true) */
     bool                  has_session_key;
@@ -201,6 +203,8 @@ struct iccoa_session {
     ucar_stream_acc_t     acc_ctrl;
     ucar_stream_acc_t     acc_media;
     ucar_stream_acc_t     acc_sensor;
+    ucar_stream_acc_t     acc_cert;
+    bool                  cert_sent;
 
     /* Reusable decrypt buffer on RX path */
     uint8_t              *rx_dec_buf;
@@ -227,6 +231,7 @@ struct iccoa_session {
     bool                  rtsp_m4_done;
     bool                  rtsp_m6_sent;
     bool                  rtsp_playing;
+    bool                  uibc_encrypted;
     bool                  wfd_force_tcp_rtp;
     bool                  wifi_prefer_rtp_tcp;
     uint32_t              wifi_freq_mhz;
@@ -314,6 +319,13 @@ struct iccoa_session {
     bool                  touch_dual;
     int                   last_x0, last_y0;
     int                   last_x1, last_y1;
+
+    /* Steering-wheel media key debounce & paired PLAY_PAUSE(85) state */
+    uint64_t              last_media_key_down_ms;
+    int                   last_media_key_raw;
+    int32_t               last_media_key_eff;
+    int32_t               active_play_pause_eff;
+    bool                  suppress_media_key_up;
 
     /* Last vehicle status snapshot */
     iccoa_vehicle_status_t veh_status;
@@ -817,6 +829,16 @@ static void on_ts_audio_adts(void *user, const uint8_t *adts_frame, size_t frame
     (void)iccoa_audio_feed_wfd_adts(s->audio, adts_frame, frame_len);
 }
 
+static void on_ts_audio_lpcm(void *user, int sample_rate, int channels,
+                             const int16_t *pcm_s16le, size_t num_frames,
+                             int64_t pts_90k) {
+    (void)pts_90k;
+    iccoa_session_t *s = (iccoa_session_t *)user;
+    if (!s || !s->audio || s->carplay_yielded || !pcm_s16le || num_frames == 0u) return;
+    (void)iccoa_audio_push_media_pcm(s->audio, ICCOA_AUDIO_STREAM_CAST_MUSIC,
+                                     sample_rate, channels, pcm_s16le, num_frames);
+}
+
 static void on_ts_pmt_update(void *user, uint16_t video_pid, uint8_t video_type,
                              uint16_t audio_pid, uint8_t audio_type) {
     (void)user;
@@ -830,6 +852,7 @@ static void on_ts_pmt_update(void *user, uint16_t video_pid, uint8_t video_type,
  * ============================================================================ */
 
 static void sess_try_activate_deferred_channels(iccoa_session_t *s);
+static void sess_try_send_car_cert(iccoa_session_t *s);
 
 static void sess_handle_auth_pkt(iccoa_session_t *s, const uint8_t *pkt, size_t pkt_len) {
     iccoa_ucar_header_t hdr;
@@ -886,6 +909,14 @@ static void sess_handle_auth_pkt(iccoa_session_t *s, const uint8_t *pkt, size_t 
                    iccoa_brand_name(brand_id), (unsigned)brand_id, (unsigned)s->probed_vid,
                    s->auth.was_quick_reconnect ? 1 : 0,
                    (int)s->auth.negotiated_work_modes, s->auth.connection_info);
+        /* If peer (vivo/iQOO OriginOS 6) already opened CERT(57249) before AUTH completed, push cert now! */
+        sess_try_send_car_cert(s);
+        /* In wireless WIFI_DIRECT mode, vivo/iQOO phones may also listen on CERT(57249)/TCP;
+         * initiate an optional non-fatal outbound connect so CarCertificate pushes as soon as connected. */
+        if (brand_id == ICCOA_BRAND_VIVO &&
+            iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_WIFI_DIRECT) {
+            (void)iccoa_chan_bus_connect_port(s->bus, ICCOA_PORT_CERT);
+        }
         /* If peer already bound CONTROL(57219) before AUTH completed, activate deferred 7236/4321 now;
          * on S26U CONTROL(57219) arrives next and triggers immediate activation in on_mux_channel_open. */
         sess_try_activate_deferred_channels(s);
@@ -1478,6 +1509,139 @@ int iccoa_session_send_sensor_update(iccoa_session_t *sess, const iccoa_vehicle_
 }
 
 /* ============================================================================
+ * 10b. CERT (57249) CarVerificationData Push & Inbound Handler
+ *      (Fixes vivo / iQOO OriginOS 6 10.000s CountDownLatch timeout ->
+ *       NotifyMirrorState STATE_DISCONNECT_LINK(1)!)
+ * ============================================================================ */
+
+/* Official ICCOA ucarhusdk v1.5.3 RSA-2048 signed CarVerificationData (ccd.data, 2,120 B,
+ * SHA-256: 90b0a1b0d4c7e471a86bf7c7098832071750673967efc650dbe6d5a381584665):
+ *   - cryptoConfigIndex: "o-5T4plzjMmcilZs"
+ *   - signAlgorithm:     "SHA256withRSA", version: 1, signature: 256 B RSA-2048
+ *   - content (147 B):   vendor_id="0001", product_id="0001" (aligned with ICCOA_DEFAULT_MODEL_ID)
+ * Verified across official ucarhusdk / MiAuto / QPlay against vivo Jovi InCar / OriginOS 6.
+ * Can be overridden at runtime via <persist_dir>/car_cert.b64 without recompilation. */
+static const char k_default_ccd_b64[] =
+    "eyJjb250ZW50IjpbMTIzLDM0LDExNSwxMDQsMTExLDExNCwxMTYsOTUsMTEwLDk3LDEwOSwxMDEs"
+    "MzQsNTgsMzQsLTI2LC03NSwtMTE3LDQ4LC0yNCwtODEsLTEwNyw0OSwtMjQsLTY3LC05MCw1MCwt"
+    "MjYsLTEwMCwtNzAsNTEsMzQsNDQsMzQsMTEyLDExNCwxMTEsMTAwLDExNyw5OSwxMTYsOTUsMTEw"
+    "LDk3LDEwOSwxMDEsMzQsNTgsMzQsLTI2LC03NSwtMTE3LDQ4LC0yNCwtODEsLTEwNyw0OSwtMjQs"
+    "LTY3LC05MCw1MCwtMjYsLTEwMCwtNzAsNTEsMzIsNTAsNDgsNTAsNTAsLTI2LC04NCwtNjYsMzQs"
+    "NDQsMzQsMTE4LDEwMSwxMTAsMTAwLDExMSwxMTQsOTUsMTEwLDk3LDEwOSwxMDEsMzQsNTgsMzQs"
+    "LTI2LC03NSwtMTE3LDQ4LC0yNCwtODEsLTEwNyw0OSwtMjQsLTY3LC05MCw1MCwtMjcsLTExNCwt"
+    "MTI2LDUxLDM0LDQ0LDM0LDExOCwxMDEsMTEwLDEwMCwxMTEsMTE0LDk1LDEwNSwxMDAsMzQsNTgs"
+    "MzQsNDgsNDgsNDgsNDksMzQsNDQsMzQsMTEyLDExNCwxMTEsMTAwLDExNyw5OSwxMTYsOTUsMTA1"
+    "LDEwMCwzNCw1OCwzNCw0OCw0OCw0OCw0OSwzNCwxMjVdLCJjcnlwdG9Db25maWdJbmRleCI6Im8t"
+    "NVQ0cGx6ak1tY2lsWnMiLCJzaWduQWxnb3JpdGhtIjoiU0hBMjU2d2l0aFJTQSIsInNpZ25hdHVy"
+    "ZSI6Wzk2LC02NCwxNiw1NiwtMTE0LC05OCwtNDEsNjMsOTEsLTc1LDEyNiwtNjcsLTExMSwyOSwt"
+    "NTUsMTUsMjcsLTEwNywtNzYsNDksLTE2LDYyLC00NywtNDYsLTc1LC0xNCwyNCwxMDMsMzksMCwt"
+    "MTA3LDEwNCw2LDk4LDEwNyw3MiwzNiwtNDYsODQsODgsLTY4LC0yMCw2NywtMTIyLC0xMDgsLTcx"
+    "LC0xMjgsNTUsLTMyLC03LC0yMCwtMTA3LDg0LDExNyw4NSwzMiwtMTI2LC0xMTksNTYsNSwtMTgs"
+    "LTg4LC01NywtODgsOTUsLTEyNiwtOTQsLTEwNSw1Miw4OCwtNTUsNiwtOTIsNDAsLTgyLC0zNCwx"
+    "MTIsMzUsMjYsLTEzLDM5LC0xMDAsMTAyLDIxLDEyNywtMjksODMsLTQ3LC03OCw2OCw3Miw1MCwt"
+    "OCwxMTUsMTUsLTEyNiwtNjgsLTQ1LC01MiwxMTEsNDksNDUsLTcsMjEsLTEwNyw0MywtMTIzLC0z"
+    "OCwzNyw2NSwtNzIsMjcsODQsNzUsMTA0LC01NywtOTksMTQsMTExLC01NSwxMTIsLTUxLC0xMDks"
+    "LTkyLC04MiwyNSwxMjQsODQsLTMzLDQ2LC01OCwtMTEsMTAyLC05MCwtMTI0LDUzLC0xMTUsLTQ2"
+    "LC00MywtNiw5MCwtOSwtMTgsNDEsNDUsNzcsLTgyLC00NiwzMCw5NSw4NiwtNDQsLTExNSwtMTI3"
+    "LDcxLDMyLDgsLTExNSwtMTgsODMsLTEwOSwtMTE1LDgxLC03MiwtOTIsOTIsLTYzLC05NywtNDUs"
+    "LTM2LDY4LC05NCwtNTIsMTQsMjEsLTk3LC00LDEwOCwzNCw5MSw1MSwtNjQsODgsLTEwNSwtMTEy"
+    "LDg5LC03MSwtODMsNTYsLTEwMywxMjIsLTk4LDk1LDEwNiwtNjEsLTYzLC05MSwzMCwtMTAxLDc2"
+    "LDksLTk1LC0zMiwtNDYsMzksLTk2LC03NywtNDgsLTI3LDU2LDEwMSwtMTIyLC01MywtOCw3Nywt"
+    "MjEsLTExOSwtNzAsMTI3LDkxLDEwOCwtNDUsLTM1LC0xMDQsMzUsLTQ5LDg1LDQxLDEwMSw3LC00"
+    "MSwtMTA4LC02OCwzMywtNDksLTYsNDksLTkzLDk1LDM0LC0xMjAsLTgxLC0xNCw3OSwtNzgsLTQz"
+    "LDQ5LDQ5LDYyLC04NCwtMTA2LDc3LC0yNywxMDEsNjksMTExXSwidmVyc2lvbiI6MX0=";
+
+static bool sess_try_load_custom_cert_b64(const char *persist_dir,
+                                          char *out, size_t cap, size_t *out_len) {
+    if (!persist_dir || persist_dir[0] == '\0' || !out || cap < 16u || !out_len) return false;
+    char path[384];
+#ifdef _WIN32
+    int pn = snprintf(path, sizeof(path), "%s\\car_cert.b64", persist_dir);
+#else
+    int pn = snprintf(path, sizeof(path), "%s/car_cert.b64", persist_dir);
+#endif
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    size_t rn = fread(out, 1u, cap - 1u, fp);
+    fclose(fp);
+    if (rn == 0u) return false;
+    out[rn] = '\0';
+
+    /* Strip leading/trailing whitespace & embedded CR/LF (matches CarVerificationData.Builder.read().trim()) */
+    size_t w = 0u;
+    for (size_t r = 0u; r < rn; r++) {
+        unsigned char c = (unsigned char)out[r];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        out[w++] = (char)c;
+    }
+    out[w] = '\0';
+    if (w == 0u) return false;
+    *out_len = w;
+    return true;
+}
+
+static void sess_try_send_car_cert(iccoa_session_t *s) {
+    if (!s || s->cert_sent || !s->has_session_key || !s->bus) return;
+    if (iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_CERT) == 0u) return;
+
+    char custom_buf[4096];
+    const uint8_t *b64_ptr = (const uint8_t *)k_default_ccd_b64;
+    size_t b64_len = sizeof(k_default_ccd_b64) - 1u;
+    bool custom = sess_try_load_custom_cert_b64(s->cfg.persist_dir, custom_buf, sizeof(custom_buf), &b64_len);
+    if (custom) {
+        b64_ptr = (const uint8_t *)custom_buf;
+    } else {
+        b64_len = sizeof(k_default_ccd_b64) - 1u;
+    }
+
+    iccoa_pb_car_certificate_t cert_pb;
+    cert_pb.content     = b64_ptr;
+    cert_pb.content_len = b64_len;
+
+    uint8_t pb_buf[4200];
+    size_t pb_len = 0u;
+    int erc = iccoa_pb_encode_car_certificate(&cert_pb, pb_buf, sizeof(pb_buf), &pb_len);
+    if (erc != ICCOA_OK) {
+        ICCOA_LOGW(TAG, "Failed to encode UCarProto.CarCertificate (%s)", iccoa_err_str(erc));
+        return;
+    }
+
+    int src = sess_send_ucar_encrypted(s, ICCOA_PORT_CERT,
+                                       ICCOA_CAT_CERT, ICCOA_CERT_METHOD_CERTIFICATE,
+                                       ICCOA_FMT_PB3, ICCOA_MSG_SEND,
+                                       0u, pb_buf, pb_len);
+    if (src == ICCOA_OK) {
+        s->cert_sent = true;
+        s->stats.cert_tx++;
+        ICCOA_LOGI(TAG, "Sent encrypted CarCertificate on CERT(57249) (b64=%uB pb=%uB custom=%d)",
+                   (unsigned)b64_len, (unsigned)pb_len, custom ? 1 : 0);
+    } else {
+        ICCOA_LOGW(TAG, "Failed to send CarCertificate on CERT(57249) (%s)", iccoa_err_str(src));
+    }
+}
+
+static void sess_handle_cert_pkt(iccoa_session_t *s, const uint8_t *pkt, size_t pkt_len) {
+    iccoa_ucar_header_t hdr;
+    if (iccoa_ucar_unpack_header(pkt, &hdr) != ICCOA_OK) {
+        ICCOA_LOGW(TAG, "CERT(57249) header/CRC invalid (len=%u)", (unsigned)pkt_len);
+        return;
+    }
+    if (iccoa_ucar_needs_ack(&hdr)) {
+        sess_send_mandatory_ack(s, ICCOA_PORT_CERT, hdr.seq);
+    }
+    if (hdr.category == ICCOA_CAT_ACK) {
+        s->stats.acks_rx++;
+        return;
+    }
+    s->stats.cert_rx++;
+    size_t body_len = (pkt_len >= ICCOA_UCAR_HEADER_SIZE) ? (pkt_len - ICCOA_UCAR_HEADER_SIZE) : 0u;
+    ICCOA_LOGW(TAG, "Inbound CERT(57249) packet (category=%u method=%u msg_type=%u body_len=%u)",
+               (unsigned)hdr.category, (unsigned)hdr.method,
+               (unsigned)hdr.msg_type, (unsigned)body_len);
+}
+
+/* ============================================================================
  * 11. WFD RTSP (7236) M1-M7 State Machine
  * ============================================================================ */
 
@@ -1716,6 +1880,65 @@ static void rtsp_format_log_snippet(const char *src, char *out, size_t out_cap) 
         out[n++] = '.';
     }
     out[n] = '\0';
+}
+
+/* P1-3: Parse M4 SET_PARAMETER wfd_uibc_capability: ...;uibc_encrypted=true/false
+ * Verified against phone UibcServer (LY6/g.d() + SecurityManager.decrypt()):
+ * when phone enables uibc_encrypted=true, UIBC JSON bytes are framed with the exact
+ * iccoa_gcm_encrypt_payload() AES-128-GCM wire format using session_key. */
+static bool rtsp_parse_uibc_encrypted(const char *body, bool *out_encrypted) {
+    if (!body || !out_encrypted) return false;
+    const char *p = body;
+    while (*p != '\0') {
+        const char *line_end = strpbrk(p, "\r\n");
+        size_t line_len = line_end ? (size_t)(line_end - p) : strlen(p);
+        const char *hdr = "wfd_uibc_capability:";
+        size_t hlen = 20u;
+        if (line_len >= hlen) {
+            size_t i = 0u;
+            while (i < hlen && tolower((unsigned char)p[i]) == (unsigned char)hdr[i]) {
+                i++;
+            }
+            if (i == hlen) {
+                const char *key = "uibc_encrypted=";
+                size_t klen = 15u;
+                for (size_t off = hlen; off + klen <= line_len; off++) {
+                    size_t j = 0u;
+                    while (j < klen && tolower((unsigned char)p[off + j]) == (unsigned char)key[j]) {
+                        j++;
+                    }
+                    if (j == klen) {
+                        size_t vpos = off + klen;
+                        while (vpos < line_len && (p[vpos] == ' ' || p[vpos] == '\t')) vpos++;
+                        size_t rem = line_len - vpos;
+                        if ((rem >= 4u &&
+                             tolower((unsigned char)p[vpos]) == 't' &&
+                             tolower((unsigned char)p[vpos + 1]) == 'r' &&
+                             tolower((unsigned char)p[vpos + 2]) == 'u' &&
+                             tolower((unsigned char)p[vpos + 3]) == 'e') ||
+                            (rem >= 1u && p[vpos] == '1')) {
+                            *out_encrypted = true;
+                            return true;
+                        }
+                        if ((rem >= 5u &&
+                             tolower((unsigned char)p[vpos]) == 'f' &&
+                             tolower((unsigned char)p[vpos + 1]) == 'a' &&
+                             tolower((unsigned char)p[vpos + 2]) == 'l' &&
+                             tolower((unsigned char)p[vpos + 3]) == 's' &&
+                             tolower((unsigned char)p[vpos + 4]) == 'e') ||
+                            (rem >= 1u && p[vpos] == '0')) {
+                            *out_encrypted = false;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!line_end) break;
+        p = line_end;
+        while (*p == '\r' || *p == '\n') p++;
+    }
+    return false;
 }
 
 static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char *body) {
@@ -2036,6 +2259,15 @@ static void rtsp_handle_message(iccoa_session_t *s, const char *hdrs, const char
             }
         } else {
             s->rtsp_m4_done = true;
+            bool uibc_enc = false;
+            if (body && rtsp_parse_uibc_encrypted(body, &uibc_enc)) {
+                sess_lock(&s->lock);
+                s->uibc_encrypted       = uibc_enc;
+                s->stats.uibc_encrypted = uibc_enc;
+                sess_unlock(&s->lock);
+                ICCOA_LOGI(TAG, "RTSP M4 negotiated uibc_encrypted=%s",
+                           uibc_enc ? "true (AES-128-GCM)" : "false (plaintext)");
+            }
             char body_dump[560];
             rtsp_format_log_snippet(body ? body : "", body_dump, sizeof(body_dump));
             ICCOA_LOGI(TAG, "RTSP M4 SET_PARAMETER handled (url='%s', body='%s')",
@@ -2123,11 +2355,41 @@ static int clamp_int(int v, int lo, int hi) {
     return v;
 }
 
+/* P1-3: Resolve active UIBC video coordinate dimensions dynamically:
+ *   1. Prefer live H.264 decoded dimensions from NVDEC (dec_w x dec_h > 0) so any
+ *      phone-chosen encoding resolution (1664x736, 1280x720, 1920x1080, etc.) maps 1:1.
+ *   2. When WFD fallback omits wfd_car_display_mode (CEA[5] 1280x720p30) and
+ *      NVDEC has not yet reported SPS geometry, use 1280x720.
+ *   3. Otherwise fall back to configured cfg.video_w x cfg.video_h. */
+static void sess_get_uibc_video_dims(const iccoa_session_t *s, int *out_w, int *out_h) {
+    int vw = (s && s->cfg.video_w > 0) ? (int)s->cfg.video_w : (int)ICCOA_DEFAULT_VIDEO_W;
+    int vh = (s && s->cfg.video_h > 0) ? (int)s->cfg.video_h : (int)ICCOA_DEFAULT_VIDEO_H;
+    if (s) {
+        if (s->nvdec) {
+            iccoa_nvdec_stats_t nst;
+            memset(&nst, 0, sizeof(nst));
+            iccoa_nvdec_get_stats(s->nvdec, &nst);
+            if (nst.dec_w > 0 && nst.dec_h > 0) {
+                vw = nst.dec_w;
+                vh = nst.dec_h;
+            } else if (s->wfd_omit_car_mode) {
+                vw = 1280;
+                vh = 720;
+            }
+        } else if (s->wfd_omit_car_mode) {
+            vw = 1280;
+            vh = 720;
+        }
+    }
+    if (out_w) *out_w = vw;
+    if (out_h) *out_h = vh;
+}
+
 static void map_canvas_to_video(const iccoa_session_t *s, int cx, int cy, int *vx, int *vy) {
     int cw = (s->canvas_w > 0) ? s->canvas_w : ICCOA_CENTER_WIN_W;
     int ch = (s->canvas_h > 0) ? s->canvas_h : ICCOA_CENTER_WIN_H;
-    int vw = (s->cfg.video_w > 0) ? (int)s->cfg.video_w : (int)ICCOA_DEFAULT_VIDEO_W;
-    int vh = (s->cfg.video_h > 0) ? (int)s->cfg.video_h : (int)ICCOA_DEFAULT_VIDEO_H;
+    int vw = 0, vh = 0;
+    sess_get_uibc_video_dims(s, &vw, &vh);
 
     int dx = 0, dy = 0, dw = 0, dh = 0;
     if (s->nvdec && iccoa_nvdec_get_dst_rect(s->nvdec, &dx, &dy, &dw, &dh) &&
@@ -2154,6 +2416,37 @@ static void uibc_send_json(iccoa_session_t *s, const char *json) {
     if (!s || !json || !s->alive) return;
     if (iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_UIBC) == 0u) return;
     size_t len = strlen(json);
+    if (len == 0u) return;
+
+    bool want_enc = false;
+    sess_lock(&s->lock);
+    want_enc = s->uibc_encrypted && s->has_session_key && (s->crypto != NULL);
+    sess_unlock(&s->lock);
+
+    if (want_enc) {
+        uint8_t stack_enc[512];
+        size_t enc_cap = len + ICCOA_GCM_FRAME_OVERHEAD + 32u;
+        uint8_t *enc_buf = (enc_cap <= sizeof(stack_enc)) ? stack_enc : (uint8_t *)malloc(enc_cap);
+        if (!enc_buf) return;
+        size_t enc_len = 0u;
+        int erc = iccoa_gcm_encrypt_payload(s->crypto, s->session_key,
+                                            (const uint8_t *)json, len,
+                                            enc_buf, enc_cap, &enc_len);
+        if (erc == ICCOA_OK && enc_len > 0u) {
+            if (iccoa_chan_bus_send_port(s->bus, ICCOA_PORT_UIBC, enc_buf, enc_len) == ICCOA_OK) {
+                sess_lock(&s->lock);
+                s->stats.uibc_events_tx++;
+                s->stats.uibc_encrypted_tx++;
+                sess_unlock(&s->lock);
+            }
+        } else {
+            ICCOA_LOGW(TAG, "UIBC AES-128-GCM encrypt failed (rc=%s, len=%u)",
+                       iccoa_err_str(erc), (unsigned)len);
+        }
+        if (enc_buf != stack_enc) free(enc_buf);
+        return;
+    }
+
     if (iccoa_chan_bus_send_port(s->bus, ICCOA_PORT_UIBC, (const uint8_t *)json, len) == ICCOA_OK) {
         sess_lock(&s->lock);
         s->stats.uibc_events_tx++;
@@ -2162,20 +2455,32 @@ static void uibc_send_json(iccoa_session_t *s, const char *json) {
 }
 
 static void uibc_send_touch_1(iccoa_session_t *s, int action, int x0, int y0) {
+    int vw = 0, vh = 0;
+    sess_get_uibc_video_dims(s, &vw, &vh);
+    sess_lock(&s->lock);
+    s->stats.uibc_video_w = vw;
+    s->stats.uibc_video_h = vh;
+    sess_unlock(&s->lock);
     char buf[256];
     snprintf(buf, sizeof(buf),
-             "{\"type\":1,\"action\":%d,\"width\":%u,\"height\":%u,\"count\":1,"
+             "{\"type\":1,\"action\":%d,\"width\":%d,\"height\":%d,\"count\":1,"
              "\"trackID0\":0,\"x0\":%d,\"y0\":%d}",
-             action, (unsigned)s->cfg.video_w, (unsigned)s->cfg.video_h, x0, y0);
+             action, vw, vh, x0, y0);
     uibc_send_json(s, buf);
 }
 
 static void uibc_send_touch_2(iccoa_session_t *s, int action, int x0, int y0, int x1, int y1) {
+    int vw = 0, vh = 0;
+    sess_get_uibc_video_dims(s, &vw, &vh);
+    sess_lock(&s->lock);
+    s->stats.uibc_video_w = vw;
+    s->stats.uibc_video_h = vh;
+    sess_unlock(&s->lock);
     char buf[320];
     snprintf(buf, sizeof(buf),
-             "{\"type\":1,\"action\":%d,\"width\":%u,\"height\":%u,\"count\":2,"
+             "{\"type\":1,\"action\":%d,\"width\":%d,\"height\":%d,\"count\":2,"
              "\"trackID0\":0,\"x0\":%d,\"y0\":%d,\"trackID1\":1,\"x1\":%d,\"y1\":%d}",
-             action, (unsigned)s->cfg.video_w, (unsigned)s->cfg.video_h, x0, y0, x1, y1);
+             action, vw, vh, x0, y0, x1, y1);
     uibc_send_json(s, buf);
 }
 
@@ -2466,8 +2771,18 @@ static void on_mux_channel_open(void *user, int32_t port, uint32_t channel_id, u
     }
 
     /* Per Samsung S25U/S26U observed sequence: once phone opens RTSP(7236) or UIBC(4321),
-     * car proactively requests AUTH(57209) & RTP(15550) via Ch1 (peer assigns dynamic ch_id!). */
+     * car proactively requests AUTH(57209) & RTP(15550) via Ch1 (peer assigns dynamic ch_id!).
+     * P0-2 (vivo/iQOO OriginOS 6 compat): if phone opens CONTROL(57219)/MEDIA(57229)/SENSOR(57239)
+     * before AUTH(57209) is established and without pre-announcing 7236/4321, trigger
+     * AUTH(57209)->RTP(15550) immediately so car & phone never deadlock. */
     if (port == ICCOA_PORT_RTSP || port == ICCOA_PORT_UIBC) {
+        sess_request_auth_rtp_once(s);
+    } else if (port != ICCOA_PORT_AUTH && port != ICCOA_PORT_RTP &&
+               !s->requested_auth_rtp && !s->auth.confirmed &&
+               s->bus && iccoa_chan_bus_get_mode(s->bus) == ICCOA_XPORT_USB_AOA &&
+               iccoa_chan_bus_get_channel_for_port(s->bus, ICCOA_PORT_AUTH) == 0u) {
+        ICCOA_LOGI(TAG, "Peer opened non-WFD port=%d before AUTH/RTSP -> proactively requesting AUTH(57209) & RTP(15550)",
+                   (int)port);
         sess_request_auth_rtp_once(s);
     }
 
@@ -2475,6 +2790,10 @@ static void on_mux_channel_open(void *user, int32_t port, uint32_t channel_id, u
      * has bound 57219/7236/4321), immediately activate deferred 7236(RTSP) & 4321(UIBC)! */
     if (port == ICCOA_PORT_CONTROL) {
         sess_try_activate_deferred_channels(s);
+    } else if (port == ICCOA_PORT_CERT) {
+        /* vivo / iQOO OriginOS 6 opens CERT(57249) with a 10.0s CountDownLatch waiting for
+         * encrypted UCarProto.CarCertificate; push immediately so CarVerifier succeeds! */
+        sess_try_send_car_cert(s);
     }
 }
 
@@ -2529,6 +2848,12 @@ static void on_mux_channel_data(void *user, int32_t port, uint32_t channel_id,
         case ICCOA_PORT_SENSOR:
             if (ucar_acc_append(&s->acc_sensor, data, len) == ICCOA_OK) {
                 sess_drain_ucar_stream(s, port, &s->acc_sensor, sess_handle_sensor_pkt);
+            }
+            break;
+
+        case ICCOA_PORT_CERT:
+            if (ucar_acc_append(&s->acc_cert, data, len) == ICCOA_OK) {
+                sess_drain_ucar_stream(s, port, &s->acc_cert, sess_handle_cert_pkt);
             }
             break;
 
@@ -2828,29 +3153,112 @@ void iccoa_session_on_power(iccoa_session_t *sess, bool power_off, int reason, i
     }
 }
 
+static bool is_debounced_media_key(int keycode) {
+    return keycode == ICCOA_KEYCODE_MEDIA_NEXT
+        || keycode == ICCOA_KEYCODE_MEDIA_PREVIOUS
+        || keycode == ICCOA_KEYCODE_MEDIA_PLAY_PAUSE
+        || keycode == ICCOA_KEYCODE_MEDIA_PLAY
+        || keycode == ICCOA_KEYCODE_MEDIA_PAUSE;
+}
+
+static bool keycode_uses_ctrl12(int keycode) {
+    return (keycode >= 8100)
+        || (keycode == ICCOA_KEYCODE_MEDIA_NEXT)
+        || (keycode == ICCOA_KEYCODE_MEDIA_PREVIOUS)
+        || (keycode == ICCOA_KEYCODE_MEDIA_PLAY)
+        || (keycode == ICCOA_KEYCODE_MEDIA_PAUSE)
+        || (keycode == ICCOA_KEYCODE_MEDIA_PLAY_PAUSE)
+        || (keycode == ICCOA_KEYCODE_CALL)
+        || (keycode == ICCOA_KEYCODE_ENDCALL)
+        || (keycode == ICCOA_KEYCODE_BACK);
+}
+
 void iccoa_session_on_key_event(iccoa_session_t *sess, int action, int keycode, int source,
                                 int press_ms, int raw_state) {
-    (void)source; (void)press_ms; (void)raw_state;
-    if (!sess || !sess->alive || sess->carplay_yielded) return;
-
-    /* ICCOA custom keycodes (8103..8118, e.g. 0x1FAB VR_START Bixby, 0x1FA7 MAIN) -> CONTROL(12) */
-    if (keycode >= 8100) {
-        if (action == ICCOA_KEY_ACTION_CLICK) {
-            (void)iccoa_session_send_custom_key(sess, 0 /* DOWN */, keycode);
-            (void)iccoa_session_send_custom_key(sess, 1 /* UP */, keycode);
-        } else {
-            (void)iccoa_session_send_custom_key(sess, action, keycode);
-        }
+    (void)press_ms; (void)raw_state;
+    if (!sess) return;
+    if (!sess->alive || sess->carplay_yielded) {
+        ICCOA_LOGI(TAG, "[KEY] dropped key=%d action=%d src=%d alive=%d cp_yield=%d",
+                   keycode, action, source, sess->alive ? 1 : 0, sess->carplay_yielded ? 1 : 0);
         return;
     }
 
-    /* Standard Android media/nav keys (87=NEXT, 88=PREV, 85=PLAY_PAUSE, 4=BACK) -> UIBC JSON type=2 */
-    if (action == ICCOA_KEY_ACTION_CLICK) {
-        uibc_send_key(sess, 0 /* DOWN */, keycode);
-        uibc_send_key(sess, 1 /* UP */, keycode);
-    } else {
-        uibc_send_key(sess, action, keycode);
+    int32_t eff_kc = keycode;
+    bool debounced_media = is_debounced_media_key(keycode);
+    uint64_t now_ms = iccoa_monotonic_ms();
+
+    /* Guard against HMI rapid double-fire (e.g. 7ms duplicate DOWN+UP pairs) while keeping
+     * normal steering-wheel repeat cadence (>=200ms) 100% responsive. */
+    if (debounced_media) {
+        if (action == ICCOA_KEY_ACTION_DOWN || action == ICCOA_KEY_ACTION_CLICK) {
+            if (sess->last_media_key_down_ms != 0u &&
+                keycode == sess->last_media_key_raw &&
+                now_ms >= sess->last_media_key_down_ms &&
+                (now_ms - sess->last_media_key_down_ms) < ICCOA_KEY_DEBOUNCE_MS) {
+                if (action == ICCOA_KEY_ACTION_DOWN) {
+                    sess->suppress_media_key_up = true;
+                }
+                ICCOA_LOGI(TAG, "[KEY] debounced dup key=%d action=%d src=%d gap=%llums",
+                           keycode, action, source,
+                           (unsigned long long)(now_ms - sess->last_media_key_down_ms));
+                return;
+            }
+            sess->last_media_key_down_ms = now_ms;
+            sess->last_media_key_raw     = keycode;
+            sess->suppress_media_key_up  = false;
+        } else if (action == ICCOA_KEY_ACTION_UP &&
+                   sess->suppress_media_key_up &&
+                   keycode == sess->last_media_key_raw) {
+            sess->suppress_media_key_up = false;
+            ICCOA_LOGD(TAG, "[KEY] debounced paired UP key=%d src=%d", keycode, source);
+            return;
+        }
     }
+
+    /* Official UCarCommon.KeyCodeType has PLAY(126)/PAUSE(127) rather than 85(PLAY_PAUSE).
+     * Map 85 -> 127/126 using live music_playing state, keeping DOWN and UP paired. */
+    if (keycode == ICCOA_KEYCODE_MEDIA_PLAY_PAUSE) {
+        if (action == ICCOA_KEY_ACTION_UP && sess->active_play_pause_eff != 0) {
+            eff_kc = sess->active_play_pause_eff;
+            sess->active_play_pause_eff = 0;
+        } else {
+            eff_kc = sess->music_playing ? ICCOA_KEYCODE_MEDIA_PAUSE : ICCOA_KEYCODE_MEDIA_PLAY;
+            if (action == ICCOA_KEY_ACTION_DOWN) {
+                sess->active_play_pause_eff = eff_kc;
+            }
+        }
+    }
+
+    if (debounced_media && action != ICCOA_KEY_ACTION_UP) {
+        sess->last_media_key_eff = eff_kc;
+    }
+
+    /* Official ICCOA SDK (UCarAdapter.sendKeyEvent -> ControlManager.sendKeyEventToPhone):
+     * Media (87 NEXT / 88 PREV / 126 PLAY / 127 PAUSE), Call (5/6), Back (4), and custom keys
+     * (>=8100, e.g. 0x1FAB VR_START) MUST travel on encrypted CONTROL(12) CUSTOM_KEY_EVENT.
+     * Sending 87 over UIBC JSON type=2 is silently dropped by vivo/iQOO OriginOS 6. */
+    if (keycode_uses_ctrl12(keycode)) {
+        int rc = ICCOA_OK;
+        if (action == ICCOA_KEY_ACTION_CLICK) {
+            rc = iccoa_session_send_custom_key(sess, ICCOA_KEY_ACTION_DOWN, eff_kc);
+            int rc_up = iccoa_session_send_custom_key(sess, ICCOA_KEY_ACTION_UP, eff_kc);
+            if (rc == ICCOA_OK) rc = rc_up;
+        } else {
+            rc = iccoa_session_send_custom_key(sess, action, eff_kc);
+        }
+        ICCOA_LOGI(TAG, "[KEY] tx key=%d(raw=%d) action=%d src=%d via=CTRL12 rc=%d",
+                   (int)eff_kc, keycode, action, source, rc);
+        return;
+    }
+
+    /* Fallback for remaining Android DPAD/nav keys -> UIBC JSON type=2 */
+    if (action == ICCOA_KEY_ACTION_CLICK) {
+        uibc_send_key(sess, ICCOA_KEY_ACTION_DOWN, (int)eff_kc);
+        uibc_send_key(sess, ICCOA_KEY_ACTION_UP, (int)eff_kc);
+    } else {
+        uibc_send_key(sess, action, (int)eff_kc);
+    }
+    ICCOA_LOGI(TAG, "[KEY] tx key=%d action=%d src=%d via=UIBC", (int)eff_kc, action, source);
 }
 
 /* ============================================================================
@@ -2888,6 +3296,7 @@ static iccoa_session_t *sess_alloc_common(const iccoa_session_options_t *opts,
     s->peer_cb_user         = opts->peer_cb_user;
     s->disable_bridge_flags = opts->disable_bridge_flags;
     s->heartbeat_ms           = (opts->heartbeat_ms > 0) ? opts->heartbeat_ms : ICCOA_HEARTBEAT_INTERVAL_MS;
+    s->auth_fallback_delay_ms = (opts->auth_fallback_delay_ms > 0u) ? opts->auth_fallback_delay_ms : ICCOA_SESS_AUTH_FALLBACK_MS;
     s->view_grace_ms          = (opts->view_grace_ms > 0u) ? opts->view_grace_ms : ICCOA_VIEW_COLD_GRACE_MS;
     s->view_hide_debounce_ms  = (opts->view_hide_debounce_ms > 0u) ? opts->view_hide_debounce_ms : ICCOA_VIEW_HIDE_DEBOUNCE_MS;
     s->rtsp_activate_delay_ms = opts->rtsp_activate_delay_ms;
@@ -2978,6 +3387,7 @@ static iccoa_session_t *sess_alloc_common(const iccoa_session_options_t *opts,
     ts_cfg.on_video_bytes      = on_ts_video_bytes;
     ts_cfg.on_video_flush_aud  = on_ts_video_flush_aud;
     ts_cfg.on_audio_adts_frame = on_ts_audio_adts;
+    ts_cfg.on_audio_lpcm_pcm   = on_ts_audio_lpcm;
     ts_cfg.on_pmt_update       = on_ts_pmt_update;
     ts_cfg.on_video_loss       = on_ts_video_loss;
     ts_cfg.user                = s;
@@ -2985,6 +3395,7 @@ static iccoa_session_t *sess_alloc_common(const iccoa_session_options_t *opts,
     (void)iccoa_mpegts_init(&s->mpegts, &ts_cfg);
 
     uint64_t now = iccoa_monotonic_ms();
+    s->created_ms        = now;
     s->last_hb_tx_ms     = now;
     s->last_sensor_tx_ms = now;
     return s;
@@ -3195,6 +3606,8 @@ static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t 
     sess->acc_ctrl.len               = 0u;
     sess->acc_media.len              = 0u;
     sess->acc_sensor.len             = 0u;
+    sess->acc_cert.len               = 0u;
+    sess->cert_sent                  = false;
     sess->rtsp_len                   = 0u;
     sess->rtsp_buf[0]                = '\0';
     sess->rtsp_cseq                  = 0u;
@@ -3212,6 +3625,7 @@ static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t 
     sess->rtsp_m4_done               = false;
     sess->rtsp_m6_sent               = false;
     sess->rtsp_playing               = false;
+    sess->uibc_encrypted             = false;
     sess->rtsp_m6_tcp_fallback_tried = false;
     sess->rtsp_m6_udp_fallback_tried = false;
     sess->rtsp_use_udp_rtp           = (mode == ICCOA_XPORT_WIFI_DIRECT) &&
@@ -3280,6 +3694,9 @@ static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t 
     sess->stats.rtsp_udp_negotiated  = false;
     sess->stats.peer_connected       = false;
     sess->stats.peer_ip[0]           = '\0';
+    sess->stats.uibc_encrypted       = false;
+    sess->stats.uibc_video_w         = 0;
+    sess->stats.uibc_video_h         = 0;
     sess->stats.xport_mode           = mode;
     sess_unlock(&sess->lock);
 
@@ -3296,6 +3713,7 @@ static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t 
         sess->wd_last_non_zero_frames = init_tel.music_non_zero_frames;
     }
     uint64_t now = iccoa_monotonic_ms();
+    sess->created_ms        = now;
     sess->last_hb_tx_ms     = now;
     sess->last_sensor_tx_ms = now;
 }
@@ -3338,6 +3756,7 @@ void iccoa_session_destroy(iccoa_session_t *sess) {
     ucar_acc_free(&sess->acc_ctrl);
     ucar_acc_free(&sess->acc_media);
     ucar_acc_free(&sess->acc_sensor);
+    ucar_acc_free(&sess->acc_cert);
     free(sess->rx_dec_buf);
     iccoa_auth_session_reset(&sess->auth);
     iccoa_crypto_gcm_cache_clear();
@@ -3581,6 +4000,19 @@ static void sess_tick_audio_silence_watchdog(iccoa_session_t *s, uint64_t now_ms
 int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
     if (!sess) return ICCOA_ERR_INVAL;
     if (!sess->alive) return ICCOA_ERR_IO;
+
+    /* 0a. P0-2 (vivo/iQOO OriginOS 6 compat): on wired USB AOA, if peer has not announced
+     *     AUTH/RTSP/UIBC within auth_fallback_delay_ms (default 500ms), proactively request
+     *     AUTH(57209)->RTP(15550) so phones waiting for car-initiated Ch1 still authenticate! */
+    if (!sess->requested_auth_rtp && !sess->has_session_key && sess->bus &&
+        iccoa_chan_bus_get_mode(sess->bus) == ICCOA_XPORT_USB_AOA &&
+        sess->auth_fallback_delay_ms > 0u &&
+        now_ms >= sess->created_ms &&
+        (now_ms - sess->created_ms) >= (uint64_t)sess->auth_fallback_delay_ms) {
+        ICCOA_LOGI(TAG, "Peer silent for %ums after AOA attach -> proactively requesting AUTH(57209)/RTP(15550)",
+                   (unsigned)sess->auth_fallback_delay_ms);
+        sess_request_auth_rtp_once(sess);
+    }
 
     /* 0. Non-blocking post-(AUTH+CONTROL) settling delay for deferred RTSP(7236)/UIBC(4321)
      *    (v1.4 P0 fix: lets S26U LA1/b.run() finish MediaCodecList scan & setCodecCapability!) */

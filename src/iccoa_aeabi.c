@@ -361,6 +361,22 @@ void iccoa_config_set_car_id(iccoa_config_t *cfg, const uint8_t car_id_6b[6]) {
     iccoa_b64_encode_6b(car_id_6b, cfg->usb_pin);
 }
 
+bool iccoa_usb_pin_is_alnum(const char *pin) {
+    if (!pin || pin[0] == '\0') {
+        return false;
+    }
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)pin; *p != '\0'; p++) {
+        if (!((*p >= '0' && *p <= '9') ||
+              (*p >= 'A' && *p <= 'Z') ||
+              (*p >= 'a' && *p <= 'z'))) {
+            return false;
+        }
+        n++;
+    }
+    return n >= 6u;
+}
+
 bool iccoa_wifi_pin_is_valid(const char *pin) {
     if (!pin) {
         return false;

@@ -147,6 +147,13 @@ bool iccoa_usb_is_supported_phone_vid(uint16_t vid) {
     return false;
 }
 
+bool iccoa_usb_vid_allows_umass_aoa_probe(uint16_t vid) {
+    /* vivo/iQOO (0x2D95) does not manufacture USB SSDs/flash drives, and its default
+     * charge-only USB mode often exposes only a virtual driver CD-ROM (class 0x08).
+     * Samsung (0x04E8) and all other VIDs remain strictly guarded against UMASS probing. */
+    return vid == ICCOA_USB_VID_VIVO;
+}
+
 bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
                                 uint8_t dev_class,
                                 const uint8_t *iface_classes, size_t num_ifaces) {
@@ -161,8 +168,9 @@ bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
     if (!iccoa_usb_is_supported_phone_vid(vid)) {
         return false;
     }
+    bool allow_umass_probe = iccoa_usb_vid_allows_umass_aoa_probe(vid);
     /* Pure Mass Storage device class at device level */
-    if (dev_class == 0x08u) {
+    if (dev_class == 0x08u && !allow_umass_probe) {
         return false;
     }
     /* Safe fail-closed guard: if device-level class is 0 (defined per interface)
@@ -171,7 +179,8 @@ bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
         return false;
     }
     /* Inspect interface classes: skip if ALL interfaces are Mass Storage (0x08),
-     * protecting Samsung T7 SSD / USB flash drives (also VID 0x04E8)! */
+     * protecting Samsung T7 SSD / USB flash drives (also VID 0x04E8)!
+     * Exception: vivo/iQOO (0x2D95) charge-only virtual CD-ROM is safely probed via EP0 req 51. */
     if (iface_classes && num_ifaces > 0) {
         bool all_umass = true;
         for (size_t i = 0; i < num_ifaces; i++) {
@@ -180,7 +189,7 @@ bool iccoa_usb_should_probe_aoa(uint16_t vid, uint16_t pid,
                 break;
             }
         }
-        if (all_umass) {
+        if (all_umass && !allow_umass_probe) {
             return false;
         }
     }
@@ -1345,13 +1354,19 @@ static void qnx_enqueue_phone_probe(struct iccoa_usb_aoa *u,
     }
 
     /* Fast pre-attach guard: skip Mass Storage (0x08, e.g. Samsung T7 SSD) and Hubs (0x09)
-     * BEFORE scheduling so we never race with devb-umass! */
+     * BEFORE scheduling so we never race with devb-umass!
+     * Exception: vivo/iQOO (0x2D95) default charge-only mode may expose only a virtual driver
+     * CD-ROM (0x08); allow it through to read-only AOA_GET_PROTOCOL(51) probing. */
     if (inst->ident.dclass == USB_CLASS_UMASS) {
-        aoa_mutex_lock(&u->lock);
-        u->stats.devices_skipped_umass++;
-        aoa_mutex_unlock(&u->lock);
-        ICCOA_LOGI(TAG, "Fast-skipping Mass Storage interface on %04x:%04x (SSD/flash safe)", vid, pid);
-        return;
+        if (!iccoa_usb_vid_allows_umass_aoa_probe(vid)) {
+            aoa_mutex_lock(&u->lock);
+            u->stats.devices_skipped_umass++;
+            aoa_mutex_unlock(&u->lock);
+            ICCOA_LOGI(TAG, "Fast-skipping Mass Storage interface on %04x:%04x (SSD/flash safe)", vid, pid);
+            return;
+        }
+        ICCOA_LOGI(TAG, "Allowing Mass Storage/CD-ROM interface on vivo/iQOO %04x:%04x for read-only AOA_GET_PROTOCOL(51) probe",
+                   vid, pid);
     }
     if (inst->ident.dclass == USB_CLASS_HUB) {
         return;
@@ -2865,6 +2880,7 @@ struct iccoa_mux {
     iccoa_transport_t     transport;
     iccoa_mux_callbacks_t cbs;
     uint32_t              idle_timeout_ms;
+    uint32_t              preauth_idle_timeout_ms;
 
     aoa_mutex_t           tx_lock;
     aoa_mutex_t           route_lock;
@@ -2937,6 +2953,12 @@ iccoa_mux_t *iccoa_mux_create(iccoa_transport_t transport,
         m->cbs = *cbs;
     }
     m->idle_timeout_ms = (idle_timeout_ms > 0) ? idle_timeout_ms : ICCOA_USB_IDLE_TIMEOUT_MS;
+    /* P1-1: Extend pre-AUTH idle timeout to 30s when running with production >=12s watchdog
+     * (preserves custom short timeouts used in deterministic host unit tests). */
+    m->preauth_idle_timeout_ms = (m->idle_timeout_ms >= ICCOA_USB_IDLE_TIMEOUT_MS &&
+                                  m->idle_timeout_ms < ICCOA_USB_PREAUTH_IDLE_TIMEOUT_MS)
+                               ? ICCOA_USB_PREAUTH_IDLE_TIMEOUT_MS
+                               : m->idle_timeout_ms;
     m->last_rx_ms      = iccoa_monotonic_ms();
     aoa_mutex_init(&m->tx_lock);
     aoa_mutex_init(&m->route_lock);
@@ -2978,7 +3000,12 @@ void iccoa_mux_set_auth_gate(iccoa_mux_t *mux, bool require_auth) {
 void iccoa_mux_set_auth_confirmed(iccoa_mux_t *mux, bool confirmed) {
     if (!mux) return;
     aoa_mutex_lock(&mux->route_lock);
+    bool newly_confirmed = (confirmed && !mux->auth_confirmed);
     mux->auth_confirmed = confirmed;
+    if (newly_confirmed) {
+        /* Refresh idle clock when tightening 30s pre-AUTH watchdog back down to 12s */
+        mux->last_rx_ms = iccoa_monotonic_ms();
+    }
     aoa_mutex_unlock(&mux->route_lock);
 }
 
@@ -2987,6 +3014,21 @@ void iccoa_mux_set_control_ready(iccoa_mux_t *mux, bool ready) {
     aoa_mutex_lock(&mux->route_lock);
     mux->control_ready = ready;
     aoa_mutex_unlock(&mux->route_lock);
+}
+
+void iccoa_mux_set_preauth_idle_timeout(iccoa_mux_t *mux, uint32_t preauth_timeout_ms) {
+    if (!mux) return;
+    aoa_mutex_lock(&mux->route_lock);
+    mux->preauth_idle_timeout_ms = (preauth_timeout_ms > 0u) ? preauth_timeout_ms : mux->idle_timeout_ms;
+    aoa_mutex_unlock(&mux->route_lock);
+}
+
+uint32_t iccoa_mux_get_effective_idle_timeout(const iccoa_mux_t *mux) {
+    if (!mux) return ICCOA_USB_IDLE_TIMEOUT_MS;
+    if (!mux->auth_confirmed && mux->preauth_idle_timeout_ms > mux->idle_timeout_ms) {
+        return mux->preauth_idle_timeout_ms;
+    }
+    return mux->idle_timeout_ms;
 }
 
 bool iccoa_mux_is_port_deferred(iccoa_mux_t *mux, int32_t port) {
@@ -3525,11 +3567,12 @@ int iccoa_mux_check_watchdog(iccoa_mux_t *mux, uint64_t now_ms) {
         return ICCOA_ERR_PROTO;
     }
 
-    if (now_ms >= mux->last_rx_ms && (now_ms - mux->last_rx_ms) >= (uint64_t)mux->idle_timeout_ms) {
+    uint32_t eff_idle_ms = iccoa_mux_get_effective_idle_timeout(mux);
+    if (now_ms >= mux->last_rx_ms && (now_ms - mux->last_rx_ms) >= (uint64_t)eff_idle_ms) {
         mux->watchdog_fired = true;
         mux->stats.watchdog_timeouts++;
-        ICCOA_LOGW(TAG, "USB AOA read idle watchdog expired (%u ms) -> triggering device reset",
-                   (unsigned)mux->idle_timeout_ms);
+        ICCOA_LOGW(TAG, "USB AOA read idle watchdog expired (%u ms, auth=%d) -> triggering device reset",
+                   (unsigned)eff_idle_ms, mux->auth_confirmed ? 1 : 0);
         if (mux->transport.ops->reset_device) {
             (void)mux->transport.ops->reset_device(mux->transport.impl);
         }

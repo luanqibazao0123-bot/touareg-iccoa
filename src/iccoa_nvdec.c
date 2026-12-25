@@ -1933,3 +1933,17 @@ void iccoa_nvdec_get_stats(const iccoa_nvdec_t *ctx, iccoa_nvdec_stats_t *out) {
     out->obs_w            = ctx->obs_w;
     out->obs_h            = ctx->obs_h;
 }
+
+void iccoa_nvdec_set_test_geometry(iccoa_nvdec_t *ctx, int dec_w, int dec_h,
+                                   int dst_x, int dst_y, int dst_w, int dst_h) {
+    if (!ctx) return;
+    ctx->dec_w = dec_w;
+    ctx->dec_h = dec_h;
+    if (dst_w > 0 && dst_h > 0) {
+        ctx->claimed = 1;
+        ctx->dst_x = dst_x;
+        ctx->dst_y = dst_y;
+        ctx->dst_w = dst_w;
+        ctx->dst_h = dst_h;
+    }
+}

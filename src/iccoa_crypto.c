@@ -889,6 +889,39 @@ int iccoa_ucar_decrypt_message(const uint8_t session_key[ICCOA_SESSION_KEY_LEN],
  * 4. Persistent Identity & Multi-Device Peer Store
  * ============================================================================ */
 
+int iccoa_crypto_generate_safe_car_id(iccoa_crypto_ctx_t *ctx, uint8_t out_car_id[6]) {
+    if (!ctx || !out_car_id) {
+        return ICCOA_ERR_INVAL;
+    }
+    char pin[9];
+    for (int attempt = 0; attempt < 64; attempt++) {
+        int rc = iccoa_crypto_random(ctx, out_car_id, 6);
+        if (rc != ICCOA_OK) {
+            return rc;
+        }
+        iccoa_crypto_calc_usb_pin(out_car_id, pin);
+        if (iccoa_usb_pin_is_alnum(pin)) {
+            return ICCOA_OK;
+        }
+    }
+    /* Deterministic clamping fallback if 64 random draws all hit '+'/'/' (p < 1e-40):
+     * clamp any 6-bit Base64 sextet >= 62 down into [0..61] ([A-Za-z0-9]). */
+    for (int g = 0; g < 2; g++) {
+        uint32_t v = ((uint32_t)out_car_id[g * 3 + 0] << 16) |
+                     ((uint32_t)out_car_id[g * 3 + 1] << 8)  |
+                     ((uint32_t)out_car_id[g * 3 + 2]);
+        uint32_t s0 = (v >> 18) & 0x3Fu; if (s0 >= 62u) s0 -= 2u;
+        uint32_t s1 = (v >> 12) & 0x3Fu; if (s1 >= 62u) s1 -= 2u;
+        uint32_t s2 = (v >> 6)  & 0x3Fu; if (s2 >= 62u) s2 -= 2u;
+        uint32_t s3 = v & 0x3Fu;         if (s3 >= 62u) s3 -= 2u;
+        uint32_t nv = (s0 << 18) | (s1 << 12) | (s2 << 6) | s3;
+        out_car_id[g * 3 + 0] = (uint8_t)((nv >> 16) & 0xFFu);
+        out_car_id[g * 3 + 1] = (uint8_t)((nv >> 8)  & 0xFFu);
+        out_car_id[g * 3 + 2] = (uint8_t)(nv & 0xFFu);
+    }
+    return ICCOA_OK;
+}
+
 static int load_or_create_car_id(iccoa_crypto_ctx_t *ctx) {
     char path[320];
     bool has_dir = (ctx->persist_dir[0] != '\0');
@@ -913,7 +946,7 @@ static int load_or_create_car_id(iccoa_crypto_ctx_t *ctx) {
         }
     }
 
-    int rc = iccoa_crypto_random(ctx, ctx->car_id_bytes, 6);
+    int rc = iccoa_crypto_generate_safe_car_id(ctx, ctx->car_id_bytes);
     if (rc != ICCOA_OK) {
         return rc;
     }

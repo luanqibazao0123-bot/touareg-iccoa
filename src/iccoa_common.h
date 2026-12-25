@@ -188,7 +188,7 @@ const char *iccoa_err_str(int err);
 #define ICCOA_DEFAULT_RTSP_DELAY_MS 800u
 
 /* Daemon release version */
-#define ICCOA_DAEMON_VERSION        "2.0.10"
+#define ICCOA_DAEMON_VERSION        "2.0.12"
 #define ICCOA_VERSION               ICCOA_DAEMON_VERSION
 #define ICCOA_VERSION_STR           ICCOA_DAEMON_VERSION
 
@@ -204,8 +204,8 @@ const char *iccoa_err_str(int err);
 #define ICCOA_PERSIST_WAIT_MAX_MS   60000u
 #define ICCOA_PERSIST_WAIT_STEP_MS  500u
 
-/* Default CarLink identity values */
-#define ICCOA_DEFAULT_MODEL_ID      "00000000"
+/* Default CarLink identity values (model_id matches official ccd.data vid=0001 + pid=0001) */
+#define ICCOA_DEFAULT_MODEL_ID      "00010001"
 #define ICCOA_DEFAULT_SHORT_NAME    "VW Touareg"
 #define ICCOA_DEFAULT_PROTO_VER     "1.5"
 #define ICCOA_DEFAULT_VENDOR_DATA   "0000"
@@ -255,10 +255,11 @@ const char *iccoa_err_str(int err);
 #define ICCOA_AOA_URI               "http://www.iccoa.cn/"
 
 /* Timing / watchdog constants */
-#define ICCOA_HEARTBEAT_INTERVAL_MS 2000u
-#define ICCOA_CONNECT_TIMEOUT_MS    10000u
-#define ICCOA_USB_IDLE_TIMEOUT_MS   12000u
-#define ICCOA_BLE_HANDSHAKE_TO_MS   40000u /* > 30s S26U BLE/Wi-Fi join timeout */
+#define ICCOA_HEARTBEAT_INTERVAL_MS       2000u
+#define ICCOA_CONNECT_TIMEOUT_MS          10000u
+#define ICCOA_USB_IDLE_TIMEOUT_MS         12000u
+#define ICCOA_USB_PREAUTH_IDLE_TIMEOUT_MS 30000u /* Extended window before AUTH for OriginOS 6 consent popups */
+#define ICCOA_BLE_HANDSHAKE_TO_MS         40000u /* > 30s S26U BLE/Wi-Fi join timeout */
 
 /* ============================================================================
  * Global Configuration Structure
@@ -298,6 +299,7 @@ typedef struct iccoa_config {
 
 void iccoa_config_init_defaults(iccoa_config_t *cfg);
 void iccoa_config_set_car_id(iccoa_config_t *cfg, const uint8_t car_id_6b[6]);
+bool iccoa_usb_pin_is_alnum(const char *pin);
 bool iccoa_wifi_pin_is_valid(const char *pin);
 bool iccoa_config_load_wifi_pin_file(iccoa_config_t *cfg, const char *path);
 int  iccoa_config_format_screen_info(const iccoa_config_t *cfg, char *out, size_t out_size);
