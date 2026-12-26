@@ -1,6 +1,6 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink v2.0.13 Dual-Mode Upgrade Installer
-# Upgrades wired-only ICCOA v1.9.x / v2.0.x -> v2.0.13 (Wired USB AOA 60fps + Realtek 0BDA:8771 BLE + bcm0 5GHz Wireless).
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) ICCOA CarLink v2.0.14 Dual-Mode Upgrade Installer
+# Upgrades wired-only ICCOA v1.9.x / v2.0.x -> v2.0.14 (Wired USB AOA 60fps + Realtek 0BDA:8771 BLE + bcm0 5GHz Wireless).
 #
 # Strict P2878 QNX 6.6 Safety Rules:
 #   1. Pure POSIX sh + awk only (ZERO bashisms, ZERO sed -i/mktemp/dirname/tr/wc/curl/nc).
@@ -36,7 +36,7 @@ TMP_ROOT="${ICCOA20_TMP_ROOT:-/tmp}"
 SKIP_MOUNT="${ICCOA20_SKIP_MOUNT:-0}"
 SKIP_RESTART="${ICCOA20_SKIP_RESTART:-0}"
 SKIP_EXEC="${ICCOA20_SKIP_EXEC:-0}"
-EXPECTED_VER="2.0.13"
+EXPECTED_VER="2.0.14"
 
 APP_DIR="$APP_ROOT/eso/bin/apps/touareg_iccoa"
 HICAR_APP_DIR="$APP_ROOT/eso/bin/apps/touareg_hicar"
@@ -205,7 +205,7 @@ atomic_copy() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 (MH2p P2878) ICCOA CarLink v2.0.13 Dual-Mode Upgrade"
+echo " Touareg CR7 (MH2p P2878) ICCOA CarLink v2.0.14 Dual-Mode Upgrade"
 echo " Source dir   : $SRC"
 echo " Target app   : $APP_DIR"
 echo " Backup dir   : $BAK_DIR"
@@ -648,7 +648,7 @@ fi
 # ----------------------------------------------------------------
 # Step 5: Brief Atomic Flash Write to /mnt/app (ONLY touareg_iccoacd + scripts)
 # ----------------------------------------------------------------
-echo "[STEP 5] Installing touareg_iccoacd v2.0.13 & helper scripts under $APP_DIR..."
+echo "[STEP 5] Installing touareg_iccoacd v2.0.14 & helper scripts under $APP_DIR..."
 mount_app_rw
 mkdir -p "$APP_DIR" || {
     mount_app_ro
@@ -686,7 +686,7 @@ fi
 # Step 6: Graceful Hot-Restart of touareg_iccoacd
 # ----------------------------------------------------------------
 if [ "$SKIP_RESTART" != "1" ]; then
-    echo "[STEP 6] Starting touareg_iccoacd v2.0.13..."
+    echo "[STEP 6] Starting touareg_iccoacd v2.0.14..."
     if [ -f "$APP_DIR/disable" ]; then
         echo "[NOTE] $APP_DIR/disable present; skipping automatic launch"
     elif [ -f "$MODKIT_PERSIST" ]; then
@@ -767,7 +767,7 @@ if [ "$SKIP_RESTART" != "1" ]; then
 fi
 
 echo "================================================================"
-echo " INSTALL_V20_WIRELESS_OK: Touareg ICCOA CarLink v2.0.13 Dual-Mode READY"
+echo " INSTALL_V20_WIRELESS_OK: Touareg ICCOA CarLink v2.0.14 Dual-Mode READY"
 echo " - Dual Mode  : Wired USB AOA + RTL8761B (0x0bda:0x8771) BLE + bcm0 5GHz (:57209/:15550)"
 echo " - Backup dir : $BAK_DIR"
 echo " - Rollback   : sh $APP_DIR/rollback_v20_wireless.sh"

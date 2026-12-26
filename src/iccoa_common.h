@@ -188,7 +188,7 @@ const char *iccoa_err_str(int err);
 #define ICCOA_DEFAULT_RTSP_DELAY_MS 800u
 
 /* Daemon release version */
-#define ICCOA_DAEMON_VERSION        "2.0.13"
+#define ICCOA_DAEMON_VERSION        "2.0.14"
 #define ICCOA_VERSION               ICCOA_DAEMON_VERSION
 #define ICCOA_VERSION_STR           ICCOA_DAEMON_VERSION
 

@@ -1134,7 +1134,12 @@ int iccoa_pb_decode_notify_nav_info(const uint8_t *data, size_t len, iccoa_pb_no
             case 6: PB_EXPECT_WT(wt, ICCOA_PB_WT_LEN); rc = iccoa_pb_r_string_copy(&r, msg->where, sizeof(msg->where)); if (rc != ICCOA_OK) return rc; break;
             case 7: PB_EXPECT_WT(wt, ICCOA_PB_WT_LEN); rc = iccoa_pb_r_string_copy(&r, msg->title1, sizeof(msg->title1)); if (rc != ICCOA_OK) return rc; break;
             case 8: PB_EXPECT_WT(wt, ICCOA_PB_WT_LEN); rc = iccoa_pb_r_string_copy(&r, msg->title2, sizeof(msg->title2)); if (rc != ICCOA_OK) return rc; break;
-            default: rc = iccoa_pb_r_skip(&r, wt); if (rc != ICCOA_OK) return rc; break;
+            default:
+                msg->unknown_field_count++;
+                if (fn < 32u) msg->unknown_field_mask |= (1u << fn);
+                rc = iccoa_pb_r_skip(&r, wt);
+                if (rc != ICCOA_OK) return rc;
+                break;
         }
     }
     return ICCOA_OK;

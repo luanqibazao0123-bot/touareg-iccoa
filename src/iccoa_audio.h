@@ -58,6 +58,8 @@ extern "C" {
 #define ICCOA_AUDIO_TEL_PROBE_MAX_TRIES 3u      /* Max TEL6/168 probes per HFP conflict episode */
 #define ICCOA_AUDIO_MIC_DEFAULT_DEV     "/dev/snd/MIC6"
 #define ICCOA_AUDIO_MIC_FALLBACK_DEV    "/dev/snd/MIC3"
+#define ICCOA_AUDIO_MIC_FALLBACK2_DEV   "/dev/snd/SDS_UL"
+#define ICCOA_AUDIO_MIC_DEV_OVERRIDE    "/tmp/iccoa_mic_dev"
 #define ICCOA_AUDIO_TEL_DEV             "/dev/snd/TEL6"
 #define ICCOA_AUDIO_TEL_CONN            168
 #define ICCOA_AUDIO_TEL_RATE            16000u
@@ -174,6 +176,7 @@ typedef struct {
     uint64_t mic_bytes_captured;
     uint64_t mic_starts;
     uint64_t mic_reuses;
+    int      mic_window_peak;
     size_t   music_buffered_frames;
     size_t   overlay_buffered_frames;
     size_t   voice_buffered_frames;

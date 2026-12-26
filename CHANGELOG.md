@@ -1,5 +1,21 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.14 (2026-12-26)
+
+### 修复 vivo / iQOO（OriginOS 6）有线通话对方听不到我声音 & 空引导 HUD 误显示直行箭头（Issue #2）
+
+- **[P0] 根治有线通话上行无声（`:6035 /mic/route` + `ch=2` 单声道回退上混 + 全链路候选与静音探测）**：
+  - 针对 Issue #2 新上传日志定位：`vivo X200 Pro mini (OriginOS 6)` 在通话时下发 `NotifyMicrophoneState state=1 rate=16000 ch=2`，而旧版 `VWICCOABridge (:6035)` 缺少纯上行麦克风路由激活接口，且 `iccoa_audio.c` 在 `plugin_params`/`plugin_prepare`（`voices=2`）失败时静默退出、无日志、无回退；
+  - `VWICCOABridge (:6035)` 新增白名单受控纯上行端点 **`GET /mic/route?op=<start|stop>&conn=<169|159|113>`**（`169=MIC6 / 159=MIC3 / 113=SDS_UL`，仅调 `requestConnection` 绝不调 `fadeToConnection` 保护娱乐通道，内置 50s 自动防泄露熔断）；
+  - `iccoa_audio.c` 实现完整麦克风回退链 **`/dev/snd/MIC6 → /dev/snd/MIC3 → /dev/snd/SDS_UL`**（支持 `/tmp/iccoa_mic_dev` 热切换），`ch=2` 被硬件拒绝时自动回退 **`1ch` 采集并无损上混为立体声（`L=R=mono`，20ms = 1280B）**，连续 50 块纯零静音自动切下一候选；
+  - `MIC capture ready` 移至 `plugin_params + plugin_prepare + capture_go` 全成功后打印，新增首帧非零语音日志并在 `HB dev=` 心跳追加 **`mic_KB=` / `mic_pk=`** 实时诊断字段。
+- **[P1] 根治空 `NotifyNavigationInfo(nav=1)` 在 HUD 伪造虚假直行箭头 + 增加未知字段原始 hex 诊断**：
+  - 从实车日志确认，高德导航全程 8 分钟仅收到 3 条 `NotifyNavigationInfo` 且 `op/dist/where/icon` 全为空（`nav=1 op='' dist='' where='' icon=0B`）；旧版 `iccoa_hud_format_state()` 仍强行写入 `slot_count=1, slot_0_type=5 (MT_FOLLOW_ROAD)` 导致 HUD 显示错误的直行箭头且无路名距离；
+  - 本版当 `is_navigating=true` 但 `operation/where/title1/title2/distance` 全为空时不再伪造假箭头；并在 `iccoa_pb_decode_notify_nav_info` 中记录未知字段掩码/计数，若遇到全空非空包或未知字段则打印前 96B raw hex 与 `t1`/`t2`，便于一次定位 vivo 智能车载是否使用了扩展引导字段。
+- **测试覆盖**：`IccoaBridgeTest` 新增 `testV2014MicRouteUplink`（覆盖 403 白名单拦截、169/159 start/reuse/stop、无 `fadeTo` 验证、50s 熔断与 JSON 字段）；`test_mpegts_audio` 新增空引导 `nav=1` 不伪造 `slot_0_type` 回归断言。
+
+---
+
 ## v2.0.13 (2026-12-25)
 
 ### 文档、排查指引与全量 Issues 汇总发布版（基于 `v2.0.12` 稳定内核，零功能逻辑变更）

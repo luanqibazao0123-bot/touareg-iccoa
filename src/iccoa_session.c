@@ -1214,9 +1214,27 @@ static void sess_handle_control_pkt(iccoa_session_t *s, const uint8_t *pkt, size
             iccoa_pb_notify_nav_info_t nav;
             if (iccoa_pb_decode_notify_nav_info(body, body_len, &nav) == ICCOA_OK) {
                 s->stats.nav_info_rx++;
-                ICCOA_LOGI(TAG, "NotifyNavigationInfo nav=%d op='%s' dist='%s%s' where='%s' icon=%uB",
+                ICCOA_LOGI(TAG, "NotifyNavigationInfo nav=%d op='%s' dist='%s%s' where='%s' t1='%s' t2='%s' icon=%uB unk=%u(0x%08x) raw=%uB",
                            nav.is_navigating ? 1 : 0, nav.operation, nav.distance,
-                           nav.distance_unit, nav.where, (unsigned)nav.direction_icon_len);
+                           nav.distance_unit, nav.where, nav.title1, nav.title2,
+                           (unsigned)nav.direction_icon_len,
+                           (unsigned)nav.unknown_field_count, (unsigned)nav.unknown_field_mask,
+                           (unsigned)body_len);
+                bool all_empty = (nav.operation[0] == '\0' && nav.distance[0] == '\0' &&
+                                  nav.where[0] == '\0' && nav.title1[0] == '\0' &&
+                                  nav.title2[0] == '\0' && nav.direction_icon_len == 0u);
+                if ((nav.is_navigating && all_empty && body_len > 2u) || nav.unknown_field_count > 0u) {
+                    size_t dump_n = (body_len < 96u) ? body_len : 96u;
+                    char hex[96 * 2 + 1];
+                    static const char hd[] = "0123456789abcdef";
+                    for (size_t hi = 0; hi < dump_n; hi++) {
+                        hex[hi * 2u]      = hd[(body[hi] >> 4) & 0x0Fu];
+                        hex[hi * 2u + 1u] = hd[body[hi] & 0x0Fu];
+                    }
+                    hex[dump_n * 2u] = '\0';
+                    ICCOA_LOGW(TAG, "NotifyNavigationInfo diag raw(%u/%uB): %s",
+                               (unsigned)dump_n, (unsigned)body_len, hex);
+                }
                 if (s->vehicle) {
                     iccoa_hud_nav_t hnav;
                     memset(&hnav, 0, sizeof(hnav));

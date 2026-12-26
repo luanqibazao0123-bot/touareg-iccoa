@@ -876,6 +876,22 @@ static void test_vehicle_status_udp_and_hud_interlock(void) {
     CHECK(vstats.hud_writes == 3);
     CHECK(vstats.hud_skips_carplay == 3);
 
+    /* v2.0.14 regression (Issue #2): empty NotifyNavigationInfo(nav=1) MUST NOT fabricate
+     * a bogus slot_0_type=5 (MT_FOLLOW_ROAD straight arrow) on the HUD! */
+    iccoa_hud_nav_t empty_nav;
+    memset(&empty_nav, 0, sizeof(empty_nav));
+    empty_nav.is_navigating = true;
+    CHECK(iccoa_hud_update_nav(veh, &empty_nav) == ICCOA_HUD_WRITTEN);
+    f = fopen(test_hud_path, "rb");
+    CHECK(f != NULL);
+    fn = fread(fbuf, 1, sizeof(fbuf) - 1u, f);
+    fclose(f);
+    fbuf[fn] = '\0';
+    CHECK(strstr(fbuf, "session_active:b:false\n") != NULL);
+    CHECK(strstr(fbuf, "slot_count:n:0\n") != NULL);
+    CHECK(strstr(fbuf, "current_slot:n:-1\n") != NULL);
+    CHECK(strstr(fbuf, "slot_0_type:") == NULL);
+
     iccoa_vehicle_destroy(veh);
     remove(test_hud_path);
     remove(test_br_path);

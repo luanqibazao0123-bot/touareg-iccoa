@@ -484,6 +484,8 @@ typedef struct iccoa_pb_notify_nav_info {
     char           where[256];           /* #6 */
     char           title1[128];          /* #7 */
     char           title2[128];          /* #8 */
+    uint32_t       unknown_field_mask;   /* diagnostic bitmask of skipped fields (bit N for field N<=31) */
+    uint32_t       unknown_field_count;  /* count of unknown fields skipped during decode */
 } iccoa_pb_notify_nav_info_t;
 
 typedef struct iccoa_pb_custom_key_event {

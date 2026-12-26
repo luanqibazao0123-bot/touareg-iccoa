@@ -2,14 +2,14 @@
 """
 Build & cryptographically audit standalone stock-car single-USB ModKit flash packages
 for VW Touareg CR7 (MH2p / QNX 6.6):
-  1. dist/touareg_iccoa_usb_v2.0.13.zip           (One-USB Single-Pass Install / Upgrade package)
-  2. dist/touareg_iccoa_uninstall_usb_v2.0.13.zip (One-USB Lossless Uninstall package)
+  1. dist/touareg_iccoa_usb_v2.0.14.zip           (One-USB Single-Pass Install / Upgrade package)
+  2. dist/touareg_iccoa_uninstall_usb_v2.0.14.zip (One-USB Lossless Uninstall package)
 
 Bundles unmodified upstream LawPaul/MH2p_SD_ModKit (CC BY-NC-SA 4.0) Data/ + Meta/
-alongside pure ICCOA CarLink v2.0.13 dual-mode payloads (GPL-2.0) with strict SHA-1,
+alongside pure ICCOA CarLink v2.0.14 dual-mode payloads (GPL-2.0) with strict SHA-1,
 Unix LF, QNX ELF ABI, Java 1.4 bytecode, shell syntax, and privacy verification gates.
 
-v2.0.13 USB flow is true single-pass (stock car -> full wired 60fps + wireless dual-mode in ONE flash):
+v2.0.14 USB flow is true single-pass (stock car -> full wired 60fps + wireless dual-mode in ONE flash):
   update_install.sh -> verifies ELF/FILE_SIZES -> runs install_iccoa.sh ONCE (ICCOA_SKIP_EXEC=1 --no-reboot)
   writing all 16 USB rules (15 phone brands + 0x0bda:0x8771 RTL8761B) to NOR Flash once.
 Optional Display 4 Cluster Engine v1.8.1 is bundled under 未选模块/VW_ICCOA_Cluster/.
@@ -28,7 +28,7 @@ import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DIST_DIR = os.path.join(ROOT, "dist")
-VERSION = "2.0.13"
+VERSION = "2.0.14"
 # VWICCOABridge.jar stays at Bundle-Version 1.9.3; package file names carry VERSION.
 JAR_BUNDLE_VERSION = "1.9.3"
 

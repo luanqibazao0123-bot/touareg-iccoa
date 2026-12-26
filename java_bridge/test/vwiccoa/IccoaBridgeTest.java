@@ -2847,6 +2847,60 @@ public final class IccoaBridgeTest {
         }
     }
 
+    private static void testV2014MicRouteUplink() throws Throwable {
+        AudioFocusServer srv = new AudioFocusServer(null, null, 0);
+        try {
+            FakeAudioManagement am = new FakeAudioManagement();
+            FakeAudioDsiProxy dp = new FakeAudioDsiProxy(am, null, null);
+            srv.pollStepMs = 5L;
+            srv.micRouteWaitMs = 200L;
+            srv.micRouteFuseTimeoutMs = 80L;
+            srv.setTestHooks(dp, IccoaBridgeTest.class.getClassLoader());
+            srv.start();
+            int port = srv.getBoundPort();
+            check(port > 0, "micRoute server bound");
+
+            // Forbidden conn rejected with 403
+            String rForb = httpGetLocal(port, "/mic/route?op=start&conn=162");
+            check(rForb.indexOf("403 Forbidden") >= 0 && srv.getMicRouteRejectCount() == 1L,
+                "forbidden /mic/route conn=162 rejected: " + rForb);
+
+            // Start conn=169 (MIC6) -> requestConnection ONLY, no fadeToConnection!
+            String rStart = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(rStart.indexOf("OK: mic_route active conn=169") == 0
+                && srv.isMicRouteHeld() && srv.getMicRouteConn() == 169,
+                "start mic_route 169 OK: " + rStart);
+            check(am.calls.contains("req:169,0,0") && am.calls.toString().indexOf("fade") < 0,
+                "mic_route uses requestConnection ONLY (no fadeTo): " + am.calls);
+
+            // Reuse idempotent
+            String rReuse = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(rReuse.indexOf("OK: mic_route reused conn=169") == 0,
+                "reuse mic_route 169 OK: " + rReuse);
+
+            // JSON status exposes micRoute fields
+            String stJson = httpBody(httpGetLocal(port, "/audio/status"));
+            check(stJson.indexOf("\"micRouteHeld\":true") >= 0
+                && stJson.indexOf("\"micRouteConn\":169") >= 0,
+                "status json exposes micRoute fields: " + stJson);
+
+            // Fuse auto-releases stuck route
+            srv.setMicRouteSinceMsForTest(System.currentTimeMillis() - 200L);
+            check(srv.checkMicRouteFuseOnce(), "mic_route fuse triggered");
+            check(!srv.isMicRouteHeld() && srv.getMicRouteFuseCount() == 1L,
+                "mic_route fuse cleared held state");
+
+            // Start & explicit stop
+            httpBody(httpGetLocal(port, "/mic/route?op=start&conn=159"));
+            check(srv.isMicRouteHeld() && srv.getMicRouteConn() == 159, "mic_route 159 active");
+            String rStop = httpBody(httpGetLocal(port, "/mic/route?op=stop&conn=159"));
+            check(rStop.indexOf("OK: mic_route released=159") == 0 && !srv.isMicRouteHeld(),
+                "stop mic_route 159 OK: " + rStop);
+        } finally {
+            srv.stop();
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         testTouchZoneAndBottomBar();
         testCrossUserEmergencyPanicFallback();
@@ -2867,6 +2921,7 @@ public final class IccoaBridgeTest {
         testV19AudioFocusHfpYieldRestorePrebindAndStats();
         testV191DualBtPmSessionYieldResubAndRestore();
         testV192StuckConn112ForceReleaseWatchdogAndLateBtYield();
+        testV2014MicRouteUplink();
         System.out.println("ALL IccoaBridgeTest CHECKS PASSED (" + passed + " assertions)!");
     }
 }

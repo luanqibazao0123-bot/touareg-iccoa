@@ -812,9 +812,9 @@ static const iccoa_hci_transport_ops_t g_mhci_ops = {
  * ============================================================================ */
 
 static void test_suite_1_version_and_usb_ignore_rules(void) {
-    CHECK(strcmp(ICCOA_VERSION, "2.0.13") == 0);
-    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.13") == 0);
-    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.13") == 0);
+    CHECK(strcmp(ICCOA_VERSION, "2.0.14") == 0);
+    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.14") == 0);
+    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.14") == 0);
     CHECK(ICCOA_BLE_HANDSHAKE_TO_MS == 40000u);
 
     /* Realtek 0x0BDA Bluetooth dongle MUST be strictly ignored by USB AOA host */

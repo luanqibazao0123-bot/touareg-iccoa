@@ -1013,6 +1013,27 @@ int iccoa_hud_format_state(const iccoa_hud_nav_t *nav, char *out_buf, size_t cap
         return (n > 0 && (size_t)n < cap) ? n : -1;
     }
 
+    /* v2.0.14 FIX (Issue #2): Some phones (e.g. vivo OriginOS 6) emit NotifyNavigationInfo
+     * with is_navigating=true but ALL maneuver/distance/road fields empty. Never fabricate
+     * a bogus slot_0_type=5 (MT_FOLLOW_ROAD straight arrow) on the HUD! */
+    bool has_op    = (nav->operation && nav->operation[0] != '\0');
+    bool has_where = (nav->where && nav->where[0] != '\0');
+    bool has_t1    = (nav->title1 && nav->title1[0] != '\0');
+    bool has_t2    = (nav->title2 && nav->title2[0] != '\0');
+    bool has_dist  = (nav->distance && nav->distance[0] != '\0');
+    if (!has_op && !has_where && !has_t1 && !has_t2 && !has_dist) {
+        int n = snprintf(out_buf, cap,
+            "@cluster_cp\n"
+            "session_active:b:false\n"
+            "route_state:n:0\n"
+            "source_name:s:" ICCOA_VEHICLE_HUD_SOURCE_NAME "\n"
+            "source_supports_rg:n:1\n"
+            "slot_count:n:0\n"
+            "current_slot:n:-1\n"
+            "lane_active:b:false\n");
+        return (n > 0 && (size_t)n < cap) ? n : -1;
+    }
+
     uint32_t iap_type = 5u, jtype = 0u;
     (void)iccoa_hud_map_operation(nav->operation, nav->title1, &iap_type, &jtype);
     uint32_t dist_m = iccoa_hud_parse_distance_meters(nav->distance, nav->distance_unit);

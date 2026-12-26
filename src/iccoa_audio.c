@@ -733,6 +733,7 @@ struct iccoa_audio {
     uint64_t        mic_bytes_captured;
     uint64_t        mic_starts;
     uint64_t        mic_reuses;
+    int             mic_window_peak;
 
     /* MIC6/MIC3 callback */
     iccoa_audio_mic_cb_t mic_cb;
@@ -3429,10 +3430,13 @@ static void *playback_worker_main(void *arg) {
             hb_gdrop  = ctx->gated_drops;
             hb_cdrop  = ctx->call_yield_drops;
             hb_rdrop  = ctx->ring_drops;
+            uint64_t hb_mic_b = ctx->mic_bytes_captured;
+            int hb_mic_pk = ctx->mic_window_peak;
+            ctx->mic_window_peak = 0;
             au_mutex_unlock(&ctx->mx);
             au_log("HB dev=%s conn=%d vact=%d vent=%d ms_ent=%d focus=%d muted=%d cmode=%d tel=%d aac_dec=%llu(err=%llu) "
                    "music_in=%llu ov_in=%llu pcm_KB=%llu tel_KB=%llu call_rx=%llu tel_req=%llu/%llu yld=%llu/%llu heal=%llu/%llu "
-                   "peak=%d tpeak=%d urun=%llu write_err=%llu rdrop=%llu gdrop=%llu cdrop=%llu",
+                   "peak=%d tpeak=%d mic_KB=%llu mic_pk=%d urun=%llu write_err=%llu rdrop=%llu gdrop=%llu cdrop=%llu",
                    hb_dev, hb_conn, hb_vact, hb_vent, hb_ms_ent, hb_focus, hb_muted, hb_cmode, hb_tel,
                    (unsigned long long)hb_aac, (unsigned long long)hb_aerr,
                    (unsigned long long)hb_mus, (unsigned long long)hb_ov,
@@ -3441,83 +3445,280 @@ static void *playback_worker_main(void *arg) {
                    (unsigned long long)hb_tok, (unsigned long long)hb_treq,
                    (unsigned long long)hb_yok, (unsigned long long)hb_yreq,
                    (unsigned long long)hb_aheal, (unsigned long long)hb_mheal,
-                   hb_peak, hb_tpeak, (unsigned long long)hb_urun, (unsigned long long)hb_werr,
+                   hb_peak, hb_tpeak, (unsigned long long)(hb_mic_b / 1024ULL), hb_mic_pk,
+                   (unsigned long long)hb_urun, (unsigned long long)hb_werr,
                    (unsigned long long)hb_rdrop, (unsigned long long)hb_gdrop, (unsigned long long)hb_cdrop);
         }
     }
     return NULL;
 }
 
-static void *mic_capture_worker_main(void *arg) {
-    iccoa_audio_t *ctx = (iccoa_audio_t *)arg;
-    au_boost_thread_prio_qnx(2, "mic");
-    snd_pcm_t *pcm = NULL;
-
-    if (load_alsa_api() != 0 || !g_alsa.plugin_read) {
-        au_log("WARN MIC capture unavailable (libasound missing plugin_read)");
-        goto cleanup;
+static bool au_load_mic_dev_override(char *out, size_t cap) {
+    if (!out || cap < 8u) return false;
+    out[0] = '\0';
+    FILE *fp = fopen(ICCOA_AUDIO_MIC_DEV_OVERRIDE, "r");
+    if (!fp) return false;
+    if (!fgets(out, (int)cap, fp)) {
+        fclose(fp);
+        out[0] = '\0';
+        return false;
     }
-
-    char opened_dev[64];
-    snprintf(opened_dev, sizeof(opened_dev), "%s", ctx->mic_dev);
-    int rc = g_alsa.open_name(&pcm, opened_dev, SND_PCM_OPEN_CAPTURE);
-    if ((rc < 0 || !pcm) && strcmp(opened_dev, ICCOA_AUDIO_MIC_FALLBACK_DEV) != 0) {
-        au_log("WARN open MIC %s failed rc=%d -> falling back to %s",
-               opened_dev, rc, ICCOA_AUDIO_MIC_FALLBACK_DEV);
-        snprintf(opened_dev, sizeof(opened_dev), "%s", ICCOA_AUDIO_MIC_FALLBACK_DEV);
-        rc = g_alsa.open_name(&pcm, opened_dev, SND_PCM_OPEN_CAPTURE);
+    fclose(fp);
+    au_strip_crlf(out);
+    while (out[0] == ' ' || out[0] == '\t') {
+        memmove(out, out + 1, strlen(out));
     }
-    if (rc < 0 || !pcm) {
-        au_log("ERR open MIC %s failed rc=%d", opened_dev, rc);
-        goto cleanup;
+    size_t len = strlen(out);
+    while (len > 0u && (out[len - 1u] == ' ' || out[len - 1u] == '\t')) {
+        out[--len] = '\0';
     }
-    au_log("MIC capture ready dev=%s", opened_dev);
+    return (len > 0u && strncmp(out, "/dev/snd/", 9) == 0);
+}
 
-    snd_pcm_channel_info_t ci;
-    memset(&ci, 0, sizeof(ci));
-    ci.channel = SND_PCM_CHANNEL_CAPTURE;
-    (void)g_alsa.plugin_info(pcm, &ci);
+static int au_mic_dev_to_conn(const char *dev_path) {
+    if (!dev_path) return -1;
+    if (strstr(dev_path, "MIC6") != NULL) return 169;
+    if (strstr(dev_path, "MIC3") != NULL) return 159;
+    if (strstr(dev_path, "SDS_UL") != NULL) return 113;
+    return -1;
+}
 
+static bool au_mic_route_ctrl(iccoa_audio_t *ctx, const char *op, int conn) {
+    if (!ctx || !op || conn <= 0) return false;
+    char path[96];
+    char resp[256];
+    resp[0] = '\0';
+    snprintf(path, sizeof(path), "/mic/route?op=%s&conn=%d", op, conn);
+    int code = au_ctx_http_get(ctx, ICCOA_AUDIO_FOCUS_PORT_FALLBACK, path,
+                               resp, sizeof(resp), 1200);
+    au_strip_crlf(resp);
+    bool ok = (code == 200 && strncmp(resp, "OK:", 3) == 0);
+    if (ok) {
+        au_log("MIC route %s conn=%d via :%d -> http=%d resp=%s",
+               op, conn, ICCOA_AUDIO_FOCUS_PORT_FALLBACK, code, resp);
+    } else {
+        au_log("WARN MIC route %s conn=%d via :%d -> http=%d resp=%s",
+               op, conn, ICCOA_AUDIO_FOCUS_PORT_FALLBACK, code, resp[0] ? resp : "(empty)");
+    }
+    return ok;
+}
+
+static int au_try_mic_params(snd_pcm_t *pcm, const snd_pcm_channel_info_t *ci,
+                             int rate, int ch, size_t *out_frag_size, int *out_prc, int *out_rrc) {
     snd_pcm_channel_params_t pp;
     memset(&pp, 0, sizeof(pp));
     pp.mode = SND_PCM_MODE_BLOCK;
     pp.channel = SND_PCM_CHANNEL_CAPTURE;
     pp.start_mode = SND_PCM_START_GO;
     pp.stop_mode = SND_PCM_STOP_STOP;
-    pp.buf.block.frag_size = 640; /* 20ms @ 16kHz mono S16_LE */
-    if (ci.max_fragment_size > 0 && ci.max_fragment_size < pp.buf.block.frag_size) {
-        pp.buf.block.frag_size = ci.max_fragment_size;
+    pp.buf.block.frag_size = (ch == 2) ? 1280 : 640; /* 20ms @ 16kHz S16_LE */
+    if (ci && ci->max_fragment_size > 0 && ci->max_fragment_size < pp.buf.block.frag_size) {
+        pp.buf.block.frag_size = ci->max_fragment_size;
     }
     if (pp.buf.block.frag_size < 256) pp.buf.block.frag_size = 256;
     pp.buf.block.frags_max = 6;
     pp.buf.block.frags_min = 1;
     pp.format.interleave = 1;
-    pp.format.rate = (ctx->mic_rate >= 8000 && ctx->mic_rate <= 48000) ? ctx->mic_rate : (int)ICCOA_AUDIO_MIC_RATE;
-    pp.format.voices = (ctx->mic_ch == 1 || ctx->mic_ch == 2) ? ctx->mic_ch : (int)ICCOA_AUDIO_MIC_CHANNELS;
+    pp.format.rate = rate;
+    pp.format.voices = ch;
     pp.format.format = SND_PCM_SFMT_S16_LE;
 
-    if (g_alsa.plugin_params(pcm, &pp) < 0 ||
-        g_alsa.plugin_prepare(pcm, SND_PCM_CHANNEL_CAPTURE) < 0) {
-        g_alsa.close(pcm);
-        pcm = NULL;
-        goto cleanup;
+    int prc = g_alsa.plugin_params(pcm, &pp);
+    int rrc = (prc >= 0) ? g_alsa.plugin_prepare(pcm, SND_PCM_CHANNEL_CAPTURE) : -1;
+    if (out_frag_size) *out_frag_size = (size_t)pp.buf.block.frag_size;
+    if (out_prc) *out_prc = prc;
+    if (out_rrc) *out_rrc = rrc;
+    return (prc >= 0 && rrc >= 0) ? 0 : -1;
+}
+
+static snd_pcm_t *au_open_and_prep_mic(const char *dev_path, int want_rate, int want_ch,
+                                       int *out_hw_ch, size_t *out_want_bytes) {
+    snd_pcm_t *pcm = NULL;
+    int rc = g_alsa.open_name(&pcm, (char *)dev_path, SND_PCM_OPEN_CAPTURE);
+    if (rc < 0 || !pcm) {
+        au_log("WARN open MIC %s failed rc=%d", dev_path, rc);
+        return NULL;
+    }
+
+    snd_pcm_channel_info_t ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.channel = SND_PCM_CHANNEL_CAPTURE;
+    int irc = g_alsa.plugin_info(pcm, &ci);
+
+    int eff_rate = (want_rate >= 8000 && want_rate <= 48000) ? want_rate : (int)ICCOA_AUDIO_MIC_RATE;
+    int eff_ch   = (want_ch == 1 || want_ch == 2) ? want_ch : (int)ICCOA_AUDIO_MIC_CHANNELS;
+    int hw_ch    = eff_ch;
+    size_t frag_sz = 0;
+    int prc = -1, rrc = -1;
+
+    if (au_try_mic_params(pcm, &ci, eff_rate, eff_ch, &frag_sz, &prc, &rrc) != 0) {
+        au_log("WARN MIC %s params/prepare failed (params_rc=%d prep_rc=%d rate=%d ch=%d ci_fmts=0x%x)",
+               dev_path, prc, rrc, eff_rate, eff_ch, (unsigned)ci.formats);
+        if (eff_ch == 2) {
+            /* v2.0.14 FIX (Issue #2): vivo OriginOS 6 requests ch=2 (ICCOA_CH_STEREO).
+             * If QNX MIC6/MIC3 rejects 2ch capture, fall back to 1ch HW capture and
+             * upmix mono -> stereo (L=R) before sending upstream! */
+            hw_ch = 1;
+            if (au_try_mic_params(pcm, &ci, eff_rate, 1, &frag_sz, &prc, &rrc) != 0) {
+                au_log("WARN MIC %s mono fallback failed (params_rc=%d prep_rc=%d rate=%d)",
+                       dev_path, prc, rrc, eff_rate);
+                g_alsa.close(pcm);
+                return NULL;
+            }
+            au_log("MIC %s stereo(%dch) rejected -> falling back to mono(1ch) capture with stereo upmix",
+                   dev_path, eff_ch);
+        } else {
+            g_alsa.close(pcm);
+            return NULL;
+        }
     }
     if (g_alsa.capture_go) (void)g_alsa.capture_go(pcm);
 
-    uint8_t buf[1280];
-    size_t want_bytes = (size_t)pp.format.rate * (size_t)pp.format.voices * 2u / 50u; /* 20ms */
+    size_t want_bytes = (size_t)eff_rate * (size_t)hw_ch * 2u / 50u; /* 20ms */
     if (want_bytes < 320u) want_bytes = 320u;
-    if (want_bytes > sizeof(buf)) want_bytes = sizeof(buf);
+    if (want_bytes > 1280u) want_bytes = 1280u;
+    if (out_hw_ch) *out_hw_ch = hw_ch;
+    if (out_want_bytes) *out_want_bytes = want_bytes;
+
+    au_log("MIC capture ready dev=%s rate=%dHz hw_ch=%d out_ch=%d frag=%zu want=%zuB (info_rc=%d ci_fmts=0x%x)",
+           dev_path, eff_rate, hw_ch, eff_ch, frag_sz, want_bytes, irc, (unsigned)ci.formats);
+    return pcm;
+}
+
+static snd_pcm_t *au_open_mic_with_route(iccoa_audio_t *ctx, const char *dev_path,
+                                         int want_rate, int want_ch,
+                                         int *out_hw_ch, size_t *out_want_bytes, int *io_held_conn) {
+    int want_conn = au_mic_dev_to_conn(dev_path);
+    int held_conn = io_held_conn ? *io_held_conn : -1;
+    if (held_conn > 0 && held_conn != want_conn) {
+        (void)au_mic_route_ctrl(ctx, "stop", held_conn);
+        held_conn = -1;
+        if (io_held_conn) *io_held_conn = -1;
+    }
+    if (want_conn > 0 && held_conn != want_conn) {
+        if (au_mic_route_ctrl(ctx, "start", want_conn)) {
+            held_conn = want_conn;
+            if (io_held_conn) *io_held_conn = held_conn;
+            au_sleep_ms(30);
+        }
+    }
+    return au_open_and_prep_mic(dev_path, want_rate, want_ch, out_hw_ch, out_want_bytes);
+}
+
+static void *mic_capture_worker_main(void *arg) {
+    iccoa_audio_t *ctx = (iccoa_audio_t *)arg;
+    au_boost_thread_prio_qnx(2, "mic");
+    snd_pcm_t *pcm = NULL;
+    int held_mic_conn = -1;
+
+    if (load_alsa_api() != 0 || !g_alsa.plugin_read) {
+        au_log("WARN MIC capture unavailable (libasound missing plugin_read)");
+        goto cleanup;
+    }
+
+    char override_dev[64];
+    bool has_override = au_load_mic_dev_override(override_dev, sizeof(override_dev));
+    const char *cands[3];
+    int cand_count = 0;
+    if (has_override) {
+        cands[cand_count++] = override_dev;
+        au_log("MIC override active: %s", override_dev);
+    } else {
+        cands[cand_count++] = ctx->mic_dev;
+        if (strcmp(ctx->mic_dev, ICCOA_AUDIO_MIC_FALLBACK_DEV) != 0) {
+            cands[cand_count++] = ICCOA_AUDIO_MIC_FALLBACK_DEV;
+        }
+        if (strcmp(ctx->mic_dev, ICCOA_AUDIO_MIC_FALLBACK2_DEV) != 0) {
+            cands[cand_count++] = ICCOA_AUDIO_MIC_FALLBACK2_DEV;
+        }
+    }
+
+    int want_ch = (ctx->mic_ch == 1 || ctx->mic_ch == 2) ? ctx->mic_ch : (int)ICCOA_AUDIO_MIC_CHANNELS;
+    int hw_ch = want_ch;
+    size_t want_bytes = 640u;
+    int cand_idx = 0;
+    char opened_dev[64];
+    opened_dev[0] = '\0';
+
+    while (cand_idx < cand_count && !pcm) {
+        snprintf(opened_dev, sizeof(opened_dev), "%s", cands[cand_idx]);
+        pcm = au_open_mic_with_route(ctx, opened_dev, ctx->mic_rate, want_ch,
+                                     &hw_ch, &want_bytes, &held_mic_conn);
+        if (!pcm) cand_idx++;
+    }
+    if (!pcm) {
+        au_log("ERR open MIC failed on all %d candidate(s)", cand_count);
+        goto cleanup;
+    }
+
+    uint8_t buf[1280];
+    uint8_t upmix_buf[2560];
+    uint32_t silent_blocks = 0u;
+    bool first_nz_logged = false;
+    bool all_silent_warned = false;
 
     while (!ctx->mic_stop) {
         ssize_t n = g_alsa.plugin_read(pcm, buf, want_bytes);
         if (n > 0) {
+            int blk_peak = au_compute_pcm_peak((const int16_t *)buf, (size_t)n / 2u);
+            if (!first_nz_logged) {
+                if (blk_peak > 0) {
+                    first_nz_logged = true;
+                    au_log("MIC first non-zero audio dev=%s conn=%d peak=%d hw_ch=%d out_ch=%d after_blocks=%u",
+                           opened_dev, held_mic_conn, blk_peak, hw_ch, want_ch, (unsigned)silent_blocks);
+                } else {
+                    silent_blocks++;
+                    if (silent_blocks >= 50u) {
+                        if (!has_override && (cand_idx + 1) < cand_count) {
+                            au_log("WARN MIC %s returned pure silence (%u blocks peak=0) -> probing fallback %s",
+                                   opened_dev, (unsigned)silent_blocks, cands[cand_idx + 1]);
+                            (void)g_alsa.plugin_flush(pcm, SND_PCM_CHANNEL_CAPTURE);
+                            g_alsa.close(pcm);
+                            pcm = NULL;
+                            silent_blocks = 0u;
+                            cand_idx++;
+                            while (cand_idx < cand_count && !pcm) {
+                                snprintf(opened_dev, sizeof(opened_dev), "%s", cands[cand_idx]);
+                                pcm = au_open_mic_with_route(ctx, opened_dev, ctx->mic_rate, want_ch,
+                                                             &hw_ch, &want_bytes, &held_mic_conn);
+                                if (!pcm) cand_idx++;
+                            }
+                            if (!pcm) {
+                                au_log("ERR MIC fallback exhausted after silence");
+                                goto cleanup;
+                            }
+                            continue;
+                        } else if (!all_silent_warned) {
+                            all_silent_warned = true;
+                            au_log("WARN MIC %s still pure silence after %u blocks (no more fallbacks)",
+                                   opened_dev, (unsigned)silent_blocks);
+                        }
+                    }
+                }
+            }
+
+            const uint8_t *tx_ptr = buf;
+            size_t tx_len = (size_t)n;
+            if (hw_ch == 1 && want_ch == 2) {
+                size_t n_samp = (size_t)n / 2u;
+                if (n_samp > (sizeof(upmix_buf) / 4u)) n_samp = sizeof(upmix_buf) / 4u;
+                const int16_t *src = (const int16_t *)buf;
+                int16_t *dst = (int16_t *)upmix_buf;
+                for (size_t i = 0; i < n_samp; i++) {
+                    dst[i * 2u]      = src[i];
+                    dst[i * 2u + 1u] = src[i];
+                }
+                tx_ptr = upmix_buf;
+                tx_len = n_samp * 4u;
+            }
+
             au_mutex_lock(&ctx->mx);
-            ctx->mic_bytes_captured += (uint64_t)n;
+            ctx->mic_bytes_captured += (uint64_t)tx_len;
+            if (blk_peak > ctx->mic_window_peak) ctx->mic_window_peak = blk_peak;
             iccoa_audio_mic_cb_t cb = ctx->mic_cb;
             void *u = ctx->mic_user;
             au_mutex_unlock(&ctx->mx);
-            if (cb) cb(u, buf, (size_t)n);
+            if (cb) cb(u, tx_ptr, tx_len);
         } else {
             snd_pcm_channel_status_t st;
             memset(&st, 0, sizeof(st));
@@ -3536,6 +3737,10 @@ static void *mic_capture_worker_main(void *arg) {
     pcm = NULL;
 
 cleanup:
+    if (held_mic_conn > 0) {
+        (void)au_mic_route_ctrl(ctx, "stop", held_mic_conn);
+        held_mic_conn = -1;
+    }
     /* v1.8.0 P1 FIX: ALWAYS clear mic_active on EVERY exit path (early open/params failure
      * OR normal stop) while keeping mic_started intact so next iccoa_audio_mic_start() sees
      * can_reuse==0, safely joins this exited thread via iccoa_audio_mic_stop(), and reopens
@@ -4818,6 +5023,7 @@ void iccoa_audio_get_stats(iccoa_audio_t *ctx, iccoa_audio_stats_t *out) {
     out->mic_bytes_captured      = ctx->mic_bytes_captured;
     out->mic_starts              = ctx->mic_starts;
     out->mic_reuses              = ctx->mic_reuses;
+    out->mic_window_peak         = ctx->mic_window_peak;
     out->music_buffered_frames   = ctx->music_bus.used;
     out->overlay_buffered_frames = au_max_overlay_used_locked(ctx);
     out->voice_buffered_frames   = ctx->voice_bus.used;
