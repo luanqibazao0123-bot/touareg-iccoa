@@ -1,5 +1,25 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.16 (2026-12-27)
+
+### 修复导航中切到车机其它画面导航无声 & 增强百度地图 HUD 箭头映射与诊断（回应 Issue #2）
+
+- **[P0] 修复导航中大屏切到车机其它画面后导航无声音（`iccoa_session.c`）**：
+  - **根因**：此前 `sess_sync_foreground()` 在 `VIEW_RECT(0)` 防抖 `800ms` 进入后台时，仅对「通话/来电」延迟释放 `ent=167`，未保护活跃导航或 TTS 提示音——车机在切到主页、空调、车辆设置等非媒体画面后主动调用 `iccoa_audio_focus_end()` 释放焦点并清空 `prompt_bus`，导致导航哑巴。
+  - **修复**：
+    - 导航活跃（`nav_active=true`）或 `TTS(6)/NOTIFICATION(5)/AI_ASSISTANT(3)` 播放期间，若无 `hard_yield`（熄火 / CarPlay / HiCar 让位）、无 `oem_override` 且未检测到原厂媒体接管（`activeEntConn` 仍是 `167` 或未知），延迟释放 `ent=167` 并保留 `prompt_bus`；
+    - 一旦原厂收音机/蓝牙/USB 等媒体接管焦点（`activeEntConn > 0 && activeEntConn != own_conn`），立即释放 `ent=167` 绝不抢声；
+    - 后台导航结束（`nav=0`）且无通话/播报时立即完成延迟释放；后台收到新的 `TTS(6)` `START` 且无原厂媒体接管时自动临时重取焦点；
+    - 预留 `/tmp/iccoa_no_bg_nav_audio` 免重编热开关（存在即回退切画面立即释放行为）。
+- **[P1] 增强百度地图 HUD 转向映射与诊断抓包（`iccoa_vehicle.h/c`、`iccoa_session.c`）**：
+  - **根因**：`iccoa_hud_format_state()` 对 `distance` 非空包放行后，若 `operation` 为空、纯数字枚举码或未命中关键词，则默认返回 `mt=5 (MT_FOLLOW_ROAD)` 恒显示直行；且 `#2 direction_icon` 字节流与未命中场景未触发 raw hex 诊断。
+  - **修复**：新增 `iccoa_hud_map_operation_ex()`，扩展 `向左/向右/往左/往右/偏左/偏右/回转/U形/转盘/下匝道/沿当前` 等常用表述；主 `operation` 未命中时按 `title1` → `where`（仅匹配明确转向短语，绝不对路名裸匹配单字 `左/右` 防止 `"左家桥路"` 误判）安全回退；
+  - `NotifyNavigationInfo` 日志新增 `mt=` / `match=` 字段；遇到 `is_navigating=1` 且（带 `direction_icon` 或 `operation` 为空或未命中）或未知字段时，带 5s/变化节流输出 `icon_head=`（前 16B）与 `raw=`（前 96B hex），方便下一次 `iccoa_logs` 直接字节级定位百度协议。
+- **测试覆盖**：`test_mpegts_audio` 新增百度转向词、`title1/where` 回退与 `"左家桥路"` 防误判测试；`test_e2e_s26u` 新增 `test_suite_v2016_bg_nav_audio_and_baidu_hud` 覆盖导航切后台保活、TTS 结束保持、原厂媒体抢占让位、导航结束释放、后台新 TTS 重取焦点。
+- **未实车验证说明**：本版已通过宿主机单元测试、QNX 6.6 ARMv7 交叉编译与打包审计，**尚未在实车验证**，请配合回测并反馈 `iccoa_logs`。
+
+---
+
 ## v2.0.15 (2026-12-27)
 
 ### 根治 Mode A 有线通话回音（新增纯定点软件回声抑制 AES + 安全软限幅，回应 Issue #2）

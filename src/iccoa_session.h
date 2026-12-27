@@ -142,6 +142,7 @@ typedef struct iccoa_session_stats {
     bool                  carplay_yielded;
     bool                  phone_call_active;
     bool                  pending_post_call_reacquire;
+    bool                  bg_focus_released;
     bool                  mic_active;
     bool                  clean_disconnect;
     int                   last_disconnect_reason;

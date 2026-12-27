@@ -673,7 +673,7 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
         pipe_init(&pipe);
         iccoa_transport_t tr = { &g_mock_pipe_ops, &pipe };
 
-        iccoa_session_options_t sopts;
+        iccoa_session_config_t sopts;
         memset(&sopts, 0, sizeof(sopts));
         sopts.cfg                    = &cfg;
         sopts.crypto                 = &car_crypto;
@@ -1501,7 +1501,7 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
         pipe_init(&pipe);
         iccoa_transport_t tr = { &g_mock_pipe_ops, &pipe };
 
-        iccoa_session_options_t sopts;
+        iccoa_session_config_t sopts;
         memset(&sopts, 0, sizeof(sopts));
         sopts.cfg                  = &cfg;
         sopts.crypto               = &car_crypto;
@@ -1695,9 +1695,9 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
  * ============================================================================ */
 
 static void test_suite_v11_aoa_wire_and_urb_validation(void) {
-    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.15") == 0);
-    CHECK(strcmp(ICCOA_VERSION, "2.0.15") == 0);
-    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.15") == 0);
+    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.16") == 0);
+    CHECK(strcmp(ICCOA_VERSION, "2.0.16") == 0);
+    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.16") == 0);
     CHECK(strcmp(iccoa_err_str(ICCOA_ERR_USB_UNPLUGGED), "USB_UNPLUGGED") == 0);
     CHECK(strcmp(ICCOA_SDK_VERSION, "v1.5.1-touareg-qnx") == 0);
     CHECK(ICCOA_MPEGTS_IDLE_FLUSH_MS == 150u);
@@ -2247,7 +2247,7 @@ static void test_suite_v13_rtsp_status_touch_and_fg_state_machine(void) {
     pipe_init(&pipe);
     iccoa_transport_t tr = { &g_mock_pipe_ops, &pipe };
 
-    iccoa_session_options_t sopts;
+    iccoa_session_config_t sopts;
     memset(&sopts, 0, sizeof(sopts));
     sopts.cfg                  = &cfg;
     sopts.crypto               = &car_crypto;
@@ -3197,7 +3197,7 @@ static void test_suite_v15_idr_view_debounce_and_usb_stability(void) {
     iccoa_vehicle_t *vehicle = iccoa_vehicle_create(&vcfg);
     CHECK(vehicle != NULL);
 
-    iccoa_session_options_t sopts;
+    iccoa_session_config_t sopts;
     memset(&sopts, 0, sizeof(sopts));
     sopts.cfg                  = &cfg;
     sopts.crypto               = &car_crypto;
@@ -4933,9 +4933,209 @@ static void test_suite_vivo_cert_57249_and_originos6_compat(void) {
     remove("build/test_cert57249_persist/peers.bin");
 }
 
+static void test_suite_v2016_bg_nav_audio_and_baidu_hud(void) {
+    const char *pdir = "build/test_cert57249_persist";
+    iccoa_config_t cfg;
+    iccoa_config_init_defaults(&cfg);
+    snprintf(cfg.persist_dir, sizeof(cfg.persist_dir), "%s", pdir);
+
+    iccoa_crypto_ctx_t cc, pc;
+    CHECK(iccoa_crypto_init(&cc, pdir) == ICCOA_OK);
+    CHECK(iccoa_crypto_init(&pc, NULL) == ICCOA_OK);
+    CHECK(iccoa_crypto_load_or_create_identity(&cc, &cfg) == ICCOA_OK);
+
+    mock_aoa_pipe_t pipe;
+    pipe_init(&pipe);
+    iccoa_transport_t tr = { &g_mock_pipe_ops, &pipe };
+
+    iccoa_audio_t *audio = iccoa_audio_create(NULL);
+    CHECK(audio != NULL);
+    iccoa_vehicle_config_t vcfg;
+    memset(&vcfg, 0, sizeof(vcfg));
+    vcfg.hud_state_path = "build/test_v2016_hud.state";
+    iccoa_vehicle_t *veh = iccoa_vehicle_create(&vcfg);
+    CHECK(veh != NULL);
+
+    iccoa_session_config_t sopts;
+    memset(&sopts, 0, sizeof(sopts));
+    sopts.cfg                  = &cfg;
+    sopts.crypto               = &cc;
+    sopts.audio                = audio;
+    sopts.vehicle              = veh;
+    sopts.disable_bridge_flags = true;
+    sopts.flag_native59_path   = "build/test_v2016_nonexistent_n59";
+    sopts.heartbeat_ms         = 60000u;
+
+    iccoa_session_t *sess = iccoa_session_create(tr, &sopts);
+    CHECK(sess != NULL);
+
+    uint8_t sk[16];
+    uint32_t ch_ctrl = 0u;
+    CHECK(v14_do_auth_and_control(sess, &pipe, &cfg, &pc, false, false, sk, &ch_ctrl));
+
+    /* Open RTSP(7236) and drive M1->M2->M3->M5->M6->M7 200 OK so video_claimed=true */
+    uint32_t ch_rtsp = 0u;
+    phone_send_ch1_create(&pipe, ICCOA_PORT_RTSP, -1, ICCOA_MUX_SOCK_TYPE_CLIENT, ICCOA_MUX_MSG_TYPE_RAW);
+    drain_car_poll(sess);
+    uint32_t rch = 0u; uint8_t rbuf[4600]; size_t rlen = 0u;
+    while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {
+        if (rch == ICCOA_MUX_CH_CONTROL_MUX && rlen == 10u) {
+            iccoa_mux_create_sock_msg_t cm;
+            if (iccoa_mux_unpack_create_sock(rbuf, &cm) == ICCOA_OK && cm.port == ICCOA_PORT_RTSP) {
+                ch_rtsp = (uint32_t)cm.channel_id;
+            }
+        }
+    }
+    CHECK(ch_rtsp != 0u);
+    const char *m1 = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nRequire: org.wfa.wfd1.0\r\n\r\n";
+    phone_send_mux_frame(&pipe, ch_rtsp, (const uint8_t *)m1, strlen(m1));
+    drain_car_poll(sess);
+    while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {}
+    const char *m2_ok = "RTSP/1.0 200 OK\r\nCSeq: 1\r\nPublic: org.wfa.wfd1.0\r\n\r\n";
+    const char *m3_b  = "wfd_video_formats\r\n";
+    char m3_q[256];
+    snprintf(m3_q, sizeof(m3_q),
+             "GET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: 2\r\n"
+             "Content-Type: text/parameters\r\nContent-Length: %u\r\n\r\n%s",
+             (unsigned)strlen(m3_b), m3_b);
+    phone_send_mux_frame(&pipe, ch_rtsp, (const uint8_t *)m2_ok, strlen(m2_ok));
+    phone_send_mux_frame(&pipe, ch_rtsp, (const uint8_t *)m3_q, strlen(m3_q));
+    drain_car_poll(sess);
+    while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {}
+    const char *m5_b = "wfd_trigger_method: SETUP\r\n";
+    char m5_req[256];
+    snprintf(m5_req, sizeof(m5_req),
+             "SET_PARAMETER rtsp://127.0.0.1/wfd1.0 RTSP/1.0\r\nCSeq: 3\r\n"
+             "Content-Type: text/parameters\r\nContent-Length: %u\r\n\r\n%s",
+             (unsigned)strlen(m5_b), m5_b);
+    phone_send_mux_frame(&pipe, ch_rtsp, (const uint8_t *)m5_req, strlen(m5_req));
+    drain_car_poll(sess);
+    while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {}
+    const char *m6_ok = "RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: V2016\r\nTransport: RTP/AVP/TCP;unicast;client_port=15550\r\n\r\n";
+    phone_send_mux_frame(&pipe, ch_rtsp, (const uint8_t *)m6_ok, strlen(m6_ok));
+    drain_car_poll(sess);
+    while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {}
+    const char *m7_ok = "RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: V2016\r\n\r\n";
+    phone_send_mux_frame(&pipe, ch_rtsp, (const uint8_t *)m7_ok, strlen(m7_ok));
+    drain_car_poll(sess);
+    while (phone_recv_mux_frame(&pipe, &rch, rbuf, sizeof(rbuf), &rlen)) {}
+    iccoa_session_stats_t st;
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.rtsp_playing && st.video_active);
+
+    /* Establish visible foreground + active entertainment focus on 167 */
+    iccoa_vehicle_status_t vst;
+    memset(&vst, 0, sizeof(vst));
+    vst.effective_night = -1;
+    vst.active_conn     = 167;
+    vst.active_ent_conn = 167;
+    iccoa_session_on_vehicle_status(sess, &vst);
+    iccoa_audio_focus_begin(audio);
+    iccoa_session_on_view_rect(sess, ICCOA_VIEW_FULLSCREEN, 240, 80, 1672, 748);
+
+    /* 1. Start Baidu navigation with distance + direction_icon + empty op */
+    uint8_t pb_buf[256];
+    size_t pb_len = 0u;
+    iccoa_pb_notify_nav_info_t nav;
+    memset(&nav, 0, sizeof(nav));
+    nav.is_navigating = true;
+    snprintf(nav.distance, sizeof(nav.distance), "500");
+    snprintf(nav.distance_unit, sizeof(nav.distance_unit), "m");
+    snprintf(nav.where, sizeof(nav.where), "\xE9\x95\xBF\xE5\xAE\x89\xE8\xA1\x97");
+    static const uint8_t icon_hdr[4] = { 0x89u, 0x50u, 0x4Eu, 0x47u };
+    nav.direction_icon = icon_hdr;
+    nav.direction_icon_len = sizeof(icon_hdr);
+    CHECK(iccoa_pb_encode_notify_nav_info(&nav, pb_buf, sizeof(pb_buf), &pb_len) == ICCOA_OK);
+    CHECK(phone_send_ucar_enc(&pipe, &pc, sk, ch_ctrl,
+                              ICCOA_CAT_CONTROL, ICCOA_CTRL_NOTIFY_NAVIGATION_INFO,
+                              ICCOA_FMT_PB3, ICCOA_MSG_SEND_SYNC, 301u, pb_buf, pb_len) == ICCOA_OK);
+    drain_car_poll(sess);
+
+    /* 2. Switch center screen away (VIEW_RECT=0) during active navigation ->
+     *    foreground flips false, BUT audio focus MUST stay held (bg_focus_released=false, focus_want=1)! */
+    iccoa_session_on_view_rect(sess, ICCOA_VIEW_HIDDEN_OCCLUDED, 0, 0, 0, 0);
+    CHECK(iccoa_session_tick(sess, iccoa_monotonic_ms() + 900u) == ICCOA_OK);
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.foreground == false && st.view_occluded == true);
+    CHECK(st.bg_focus_released == false);
+    iccoa_audio_stats_t ast;
+    iccoa_audio_get_stats(audio, &ast);
+    CHECK(ast.focus_want == 1);
+
+    /* 3. A TTS prompt ends in background while nav is still active -> focus MUST remain held! */
+    iccoa_pb_notify_audio_player_state_t ap;
+    memset(&ap, 0, sizeof(ap));
+    ap.type  = ICCOA_AUDIO_TTS;
+    ap.state = ICCOA_AUDIO_STATE_STOP;
+    CHECK(iccoa_pb_encode_notify_audio_player_state(&ap, pb_buf, sizeof(pb_buf), &pb_len) == ICCOA_OK);
+    CHECK(phone_send_ucar_enc(&pipe, &pc, sk, ch_ctrl,
+                              ICCOA_CAT_CONTROL, ICCOA_CTRL_NOTIFY_AUDIO_PLAYER_STATE,
+                              ICCOA_FMT_PB3, ICCOA_MSG_SEND, 302u, pb_buf, pb_len) == ICCOA_OK);
+    drain_car_poll(sess);
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.bg_focus_released == false);
+    iccoa_audio_get_stats(audio, &ast);
+    CHECK(ast.focus_want == 1);
+
+    /* 4. OEM Radio (active_ent_conn=20) takes focus while occluded -> MUST yield immediately! */
+    vst.active_conn     = 20;
+    vst.active_ent_conn = 20;
+    iccoa_session_on_vehicle_status(sess, &vst);
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.bg_focus_released == true);
+    iccoa_audio_get_stats(audio, &ast);
+    CHECK(ast.focus_want == 0);
+
+    /* 5. Return to FG (focus restored on 167), hide again, then end nav -> MUST release cleanly! */
+    vst.active_conn     = 167;
+    vst.active_ent_conn = 167;
+    iccoa_session_on_vehicle_status(sess, &vst);
+    iccoa_session_on_view_rect(sess, ICCOA_VIEW_FULLSCREEN, 240, 80, 1672, 748);
+    iccoa_audio_focus_begin(audio);
+    iccoa_session_on_view_rect(sess, ICCOA_VIEW_HIDDEN_OCCLUDED, 0, 0, 0, 0);
+    CHECK(iccoa_session_tick(sess, iccoa_monotonic_ms() + 900u) == ICCOA_OK);
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.bg_focus_released == false);
+
+    memset(&nav, 0, sizeof(nav));
+    nav.is_navigating = false;
+    CHECK(iccoa_pb_encode_notify_nav_info(&nav, pb_buf, sizeof(pb_buf), &pb_len) == ICCOA_OK);
+    CHECK(phone_send_ucar_enc(&pipe, &pc, sk, ch_ctrl,
+                              ICCOA_CAT_CONTROL, ICCOA_CTRL_NOTIFY_NAVIGATION_INFO,
+                              ICCOA_FMT_PB3, ICCOA_MSG_SEND_SYNC, 303u, pb_buf, pb_len) == ICCOA_OK);
+    drain_car_poll(sess);
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.bg_focus_released == true);
+    iccoa_audio_get_stats(audio, &ast);
+    CHECK(ast.focus_want == 0);
+
+    /* 6. Background TTS prompt starts when no OEM media took focus -> auto-reacquire focus! */
+    memset(&ap, 0, sizeof(ap));
+    ap.type  = ICCOA_AUDIO_TTS;
+    ap.state = ICCOA_AUDIO_STATE_START;
+    CHECK(iccoa_pb_encode_notify_audio_player_state(&ap, pb_buf, sizeof(pb_buf), &pb_len) == ICCOA_OK);
+    CHECK(phone_send_ucar_enc(&pipe, &pc, sk, ch_ctrl,
+                              ICCOA_CAT_CONTROL, ICCOA_CTRL_NOTIFY_AUDIO_PLAYER_STATE,
+                              ICCOA_FMT_PB3, ICCOA_MSG_SEND, 304u, pb_buf, pb_len) == ICCOA_OK);
+    drain_car_poll(sess);
+    iccoa_session_get_stats(sess, &st);
+    CHECK(st.bg_focus_released == false);
+    iccoa_audio_get_stats(audio, &ast);
+    CHECK(ast.focus_want == 1);
+
+    /* Cleanup */
+    iccoa_session_destroy(sess);
+    iccoa_vehicle_destroy(veh);
+    iccoa_audio_destroy(audio);
+    pipe_free(&pipe);
+    iccoa_crypto_free(&cc);
+    iccoa_crypto_free(&pc);
+    remove("build/test_v2016_hud.state");
+}
+
 int main(void) {
     (void)iccoa_log_init(NULL, ICCOA_LOG_WARN, false);
-    printf("=== touareg-iccoa v2.0.15 End-to-End S26U + vivo/iQOO (OriginOS 6) Integration Test ===\n");
+    printf("=== touareg-iccoa v2.0.16 End-to-End S26U + vivo/iQOO (OriginOS 6) Integration Test ===\n");
     RUN_SUITE(test_suite_usb_filters_and_aoa_serial);
     RUN_SUITE(test_suite_e2e_s26u_full_session_and_quick_reconnect);
     RUN_SUITE(test_suite_v11_aoa_wire_and_urb_validation);
@@ -4949,6 +5149,7 @@ int main(void) {
     RUN_SUITE(test_suite_v16_pcm_faad2_silence_watchdog_and_zombie_reset);
     RUN_SUITE(test_suite_v18_call_routing_mute_sync_and_usb_unplug);
     RUN_SUITE(test_suite_vivo_cert_57249_and_originos6_compat);
+    RUN_SUITE(test_suite_v2016_bg_nav_audio_and_baidu_hud);
     printf("=== Summary: %d passed, %d failed ===\n", g_suite_pass, g_suite_fail);
     iccoa_log_close();
     return (g_suite_fail == 0) ? 0 : 1;

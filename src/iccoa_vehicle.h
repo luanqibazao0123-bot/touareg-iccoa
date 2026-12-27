@@ -222,6 +222,10 @@ void iccoa_vehicle_invalidate_bridge_cache(iccoa_vehicle_t *ctx);
 /* Translate ICCOA operation/distance to VWClusterNav iAP2 maneuver type & meters (testable helper) */
 int  iccoa_hud_map_operation(const char *operation, const char *fallback_title,
                              uint32_t *out_iap_type, uint32_t *out_junction_type);
+int  iccoa_hud_map_operation_ex(const char *operation, const char *fallback_title,
+                                const char *fallback_where,
+                                uint32_t *out_iap_type, uint32_t *out_junction_type,
+                                bool *out_matched);
 uint32_t iccoa_hud_parse_distance_meters(const char *distance, const char *unit);
 
 /* Format VWClusterNav_v6 cluster_cp.state text into caller buffer (returns byte length or <0) */

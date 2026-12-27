@@ -258,6 +258,7 @@ struct iccoa_session {
     char                  flag_require_hb_path[256];
     char                  flag_quiet_path[256];
     char                  flag_no_audio_watchdog_path[256];
+    char                  flag_no_bg_nav_audio_path[256];
     char                  idr_req_path[256];
     bool                  disable_bridge_flags;
     bool                  ctrl_disconnect_sent;
@@ -303,7 +304,13 @@ struct iccoa_session {
     bool                  deferred_bg_focus_release;
     bool                  power_off;
     bool                  call_signal_active;
+    bool                  nav_active;
     bool                  pending_post_call_reacquire;
+    uint64_t              last_nav_diag_ms;
+    size_t                last_nav_diag_len;
+    size_t                last_nav_diag_icon_len;
+    uint32_t              last_nav_diag_unk_mask;
+    char                  last_nav_diag_op[64];
     int                   last_active_conn;
     int                   last_active_ent_conn;
     int                   last_night_mode; /* -1=unknown, 0=day, 1=night */
@@ -459,6 +466,7 @@ static void sess_deactivate_video_flags(iccoa_session_t *s, bool keep_native59_f
     if (s->audio) {
         iccoa_audio_focus_end(s->audio);
         s->bg_focus_released = true;
+        s->stats.bg_focus_released = true;
     }
     s->stats.video_active = false;
 }
@@ -522,6 +530,28 @@ static bool sess_has_active_call_audio(const iccoa_session_t *s) {
            s->audio_meta[ICCOA_AUDIO_STREAM_RING].playing;
 }
 
+static bool sess_has_active_nav_audio_keep(const iccoa_session_t *s) {
+    if (!s) return false;
+    return s->nav_active ||
+           s->audio_meta[ICCOA_AUDIO_STREAM_TTS].playing ||
+           s->audio_meta[ICCOA_AUDIO_STREAM_NOTIFICATION].playing ||
+           s->audio_meta[ICCOA_AUDIO_STREAM_AI_ASSISTANT].playing;
+}
+
+static bool sess_no_bg_nav_audio_disabled(const iccoa_session_t *s) {
+    if (!s || s->flag_no_bg_nav_audio_path[0] == '\0') return false;
+    struct stat st;
+    return stat(s->flag_no_bg_nav_audio_path, &st) == 0;
+}
+
+static bool sess_oem_media_took_focus(const iccoa_session_t *s) {
+    if (!s || !s->audio || s->last_active_ent_conn <= 0) return false;
+    iccoa_audio_stats_t ast;
+    iccoa_audio_get_stats(s->audio, &ast);
+    int own_conn = (ast.active_conn > 0) ? ast.active_conn : ICCOA_AUDIO_DEFAULT_CONN;
+    return (s->last_active_ent_conn != own_conn);
+}
+
 static void sess_sync_foreground(iccoa_session_t *s) {
     if (!s) return;
     bool want_fg = !s->power_off && !s->carplay_yielded && !s->veh_occluded && !s->view_occluded;
@@ -571,15 +601,23 @@ static void sess_sync_foreground(iccoa_session_t *s) {
         }
         if (s->audio && !s->bg_focus_released &&
             (hard_yield || s->view_occluded || s->oem_override)) {
-            if (!hard_yield && sess_has_active_call_audio(s)) {
+            bool keep_call = (!hard_yield && sess_has_active_call_audio(s));
+            bool keep_nav  = (!hard_yield && !s->oem_override &&
+                              !sess_no_bg_nav_audio_disabled(s) &&
+                              sess_has_active_nav_audio_keep(s) &&
+                              !sess_oem_media_took_focus(s));
+            if (keep_call || keep_nav) {
                 if (!s->deferred_bg_focus_release) {
                     s->deferred_bg_focus_release = true;
-                    ICCOA_LOGI(TAG, "HMI occluded during active ICCOA call -> deferring ent=167 release until call hangup");
+                    ICCOA_LOGI(TAG, "HMI occluded during active %s -> deferring ent=167 release until %s",
+                               keep_call ? "ICCOA call" : "nav/prompt",
+                               keep_call ? "call hangup" : "nav ends or OEM media takes focus");
                 }
             } else {
                 s->deferred_bg_focus_release = false;
                 iccoa_audio_focus_end(s->audio);
                 s->bg_focus_released = true;
+                s->stats.bg_focus_released = true;
             }
         }
     } else {
@@ -591,6 +629,7 @@ static void sess_sync_foreground(iccoa_session_t *s) {
             s->foreground                = true;
             s->stats.foreground          = true;
             s->bg_focus_released         = false;
+            s->stats.bg_focus_released   = false;
             s->deferred_bg_focus_release = false;
             if (s->nvdec && s->video_claimed && !sess_nvdec_is_native59(s)) {
                 iccoa_nvdec_set_hidden(s->nvdec, 0);
@@ -728,6 +767,7 @@ static void sess_ensure_video_active(iccoa_session_t *s, uint64_t now_ms) {
         }
         s->last_video_hb_ms  = now_ms;
         s->bg_focus_released = false;
+        s->stats.bg_focus_released = false;
         bool hfp_busy = (s->last_active_conn == 103 || s->last_active_conn == 104 ||
                          s->last_active_conn == 106 || s->last_active_conn == 174) ||
                         (s->audio && iccoa_audio_is_phone_call_active(s->audio));
@@ -972,13 +1012,14 @@ static void sess_handle_phone_call_transition(iccoa_session_t *s, bool now_activ
          * call buses flush cleanly and any non-session HFP yield restores right away. */
         iccoa_audio_on_call_ended(s->audio);
 
-        if (s->deferred_bg_focus_release) {
+        if (s->deferred_bg_focus_release && !sess_has_active_nav_audio_keep(s)) {
             s->deferred_bg_focus_release = false;
             if (!s->foreground && (s->view_occluded || s->oem_override || s->power_off ||
                                    s->veh_power_off || s->carplay_yielded)) {
                 ICCOA_LOGI(TAG, "Call ended (%s) while HMI still occluded -> completing deferred ent=167 release", src);
                 iccoa_audio_focus_end(s->audio);
                 s->bg_focus_released = true;
+                s->stats.bg_focus_released = true;
                 return;
             }
         }
@@ -1119,14 +1160,28 @@ static void sess_handle_control_pkt(iccoa_session_t *s, const uint8_t *pkt, size
                             iccoa_audio_set_call_session_active(s->audio, false);
                         }
                     }
-                    if (!playing && s->deferred_bg_focus_release && !sess_has_active_call_audio(s)) {
+                    if (!playing && s->deferred_bg_focus_release &&
+                        !sess_has_active_call_audio(s) &&
+                        !sess_has_active_nav_audio_keep(s)) {
                         s->deferred_bg_focus_release = false;
                         if (!s->foreground && (s->view_occluded || s->oem_override || s->power_off ||
                                                s->veh_power_off || s->carplay_yielded)) {
                             ICCOA_LOGI(TAG, "Call/ring audio stream stopped while HMI still occluded -> completing deferred ent=167 release");
                             iccoa_audio_focus_end(s->audio);
                             s->bg_focus_released = true;
+                            s->stats.bg_focus_released = true;
                         }
+                    } else if (playing && ast.type == ICCOA_AUDIO_STREAM_TTS &&
+                               !s->foreground && s->bg_focus_released &&
+                               !s->power_off && !s->veh_power_off &&
+                               !s->carplay_yielded && !s->oem_override &&
+                               !sess_no_bg_nav_audio_disabled(s) &&
+                               !sess_oem_media_took_focus(s)) {
+                        ICCOA_LOGI(TAG, "TTS nav prompt started while HMI occluded (no OEM media active) -> reacquiring ent=167");
+                        iccoa_audio_focus_reacquire(s->audio, s->last_active_ent_conn);
+                        s->bg_focus_released = false;
+                        s->stats.bg_focus_released = false;
+                        s->deferred_bg_focus_release = true;
                     }
                 }
                 ICCOA_LOGI(TAG, "NotifyAudioPlayerState type=%d state=%d rate=%d ch=%d mime='%s'",
@@ -1214,26 +1269,65 @@ static void sess_handle_control_pkt(iccoa_session_t *s, const uint8_t *pkt, size
             iccoa_pb_notify_nav_info_t nav;
             if (iccoa_pb_decode_notify_nav_info(body, body_len, &nav) == ICCOA_OK) {
                 s->stats.nav_info_rx++;
-                ICCOA_LOGI(TAG, "NotifyNavigationInfo nav=%d op='%s' dist='%s%s' where='%s' t1='%s' t2='%s' icon=%uB unk=%u(0x%08x) raw=%uB",
+                s->nav_active = nav.is_navigating;
+
+                uint32_t mapped_mt = 5u, mapped_jt = 0u;
+                bool op_matched = false;
+                (void)iccoa_hud_map_operation_ex(nav.operation, nav.title1, nav.where,
+                                                 &mapped_mt, &mapped_jt, &op_matched);
+
+                ICCOA_LOGI(TAG, "NotifyNavigationInfo nav=%d op='%s' dist='%s%s' where='%s' t1='%s' t2='%s' mt=%u match=%d icon=%uB unk=%u(0x%08x) raw=%uB",
                            nav.is_navigating ? 1 : 0, nav.operation, nav.distance,
                            nav.distance_unit, nav.where, nav.title1, nav.title2,
+                           (unsigned)mapped_mt, op_matched ? 1 : 0,
                            (unsigned)nav.direction_icon_len,
                            (unsigned)nav.unknown_field_count, (unsigned)nav.unknown_field_mask,
                            (unsigned)body_len);
-                bool all_empty = (nav.operation[0] == '\0' && nav.distance[0] == '\0' &&
-                                  nav.where[0] == '\0' && nav.title1[0] == '\0' &&
-                                  nav.title2[0] == '\0' && nav.direction_icon_len == 0u);
-                if ((nav.is_navigating && all_empty && body_len > 2u) || nav.unknown_field_count > 0u) {
-                    size_t dump_n = (body_len < 96u) ? body_len : 96u;
-                    char hex[96 * 2 + 1];
-                    static const char hd[] = "0123456789abcdef";
-                    for (size_t hi = 0; hi < dump_n; hi++) {
-                        hex[hi * 2u]      = hd[(body[hi] >> 4) & 0x0Fu];
-                        hex[hi * 2u + 1u] = hd[body[hi] & 0x0Fu];
+
+                bool need_diag = (nav.is_navigating &&
+                                  (nav.direction_icon_len > 0u ||
+                                   nav.operation[0] == '\0' ||
+                                   !op_matched)) ||
+                                 (nav.unknown_field_count > 0u);
+                if (need_diag && body_len > 0u) {
+                    uint64_t dnow = iccoa_monotonic_ms();
+                    bool changed = (body_len != s->last_nav_diag_len) ||
+                                   (nav.direction_icon_len != s->last_nav_diag_icon_len) ||
+                                   (nav.unknown_field_mask != s->last_nav_diag_unk_mask) ||
+                                   (strncmp(nav.operation, s->last_nav_diag_op,
+                                            sizeof(s->last_nav_diag_op) - 1u) != 0);
+                    if (changed || s->last_nav_diag_ms == 0u ||
+                        dnow < s->last_nav_diag_ms ||
+                        (dnow - s->last_nav_diag_ms) >= 5000u) {
+                        static const char hd[] = "0123456789abcdef";
+                        size_t dump_n = (body_len < 96u) ? body_len : 96u;
+                        char hex[96 * 2 + 1];
+                        for (size_t hi = 0; hi < dump_n; hi++) {
+                            hex[hi * 2u]      = hd[(body[hi] >> 4) & 0x0Fu];
+                            hex[hi * 2u + 1u] = hd[body[hi] & 0x0Fu];
+                        }
+                        hex[dump_n * 2u] = '\0';
+                        if (nav.direction_icon && nav.direction_icon_len > 0u) {
+                            size_t ih_n = (nav.direction_icon_len < 16u) ? nav.direction_icon_len : 16u;
+                            char ihex[16 * 2 + 1];
+                            for (size_t hi = 0; hi < ih_n; hi++) {
+                                ihex[hi * 2u]      = hd[(nav.direction_icon[hi] >> 4) & 0x0Fu];
+                                ihex[hi * 2u + 1u] = hd[nav.direction_icon[hi] & 0x0Fu];
+                            }
+                            ihex[ih_n * 2u] = '\0';
+                            ICCOA_LOGW(TAG, "NotifyNavigationInfo diag icon_head(%u/%uB): %s raw(%u/%uB): %s",
+                                       (unsigned)ih_n, (unsigned)nav.direction_icon_len, ihex,
+                                       (unsigned)dump_n, (unsigned)body_len, hex);
+                        } else {
+                            ICCOA_LOGW(TAG, "NotifyNavigationInfo diag raw(%u/%uB): %s",
+                                       (unsigned)dump_n, (unsigned)body_len, hex);
+                        }
+                        s->last_nav_diag_ms       = dnow;
+                        s->last_nav_diag_len      = body_len;
+                        s->last_nav_diag_icon_len = nav.direction_icon_len;
+                        s->last_nav_diag_unk_mask = nav.unknown_field_mask;
+                        snprintf(s->last_nav_diag_op, sizeof(s->last_nav_diag_op), "%s", nav.operation);
                     }
-                    hex[dump_n * 2u] = '\0';
-                    ICCOA_LOGW(TAG, "NotifyNavigationInfo diag raw(%u/%uB): %s",
-                               (unsigned)dump_n, (unsigned)body_len, hex);
                 }
                 if (s->vehicle) {
                     iccoa_hud_nav_t hnav;
@@ -1249,6 +1343,17 @@ static void sess_handle_control_pkt(iccoa_session_t *s, const uint8_t *pkt, size
                     if (hrc == ICCOA_HUD_WRITTEN) {
                         s->stats.hud_updates++;
                     }
+                }
+                if (!nav.is_navigating && s->audio && s->deferred_bg_focus_release &&
+                    !s->foreground && !sess_has_active_call_audio(s) &&
+                    !sess_has_active_nav_audio_keep(s) &&
+                    (s->view_occluded || s->oem_override || s->power_off ||
+                     s->veh_power_off || s->carplay_yielded)) {
+                    s->deferred_bg_focus_release = false;
+                    ICCOA_LOGI(TAG, "Navigation ended while HMI still occluded -> completing deferred ent=167 release");
+                    iccoa_audio_focus_end(s->audio);
+                    s->bg_focus_released = true;
+                    s->stats.bg_focus_released = true;
                 }
             }
             break;
@@ -3006,6 +3111,16 @@ void iccoa_session_on_vehicle_status(iccoa_session_t *sess, const iccoa_vehicle_
         }
         iccoa_audio_on_vehicle_audio_state(sess->audio, st->active_conn, st->active_ent_conn);
 
+        if (sess->deferred_bg_focus_release && !sess->foreground &&
+            !sess_has_active_call_audio(sess) && sess_oem_media_took_focus(sess)) {
+            sess->deferred_bg_focus_release = false;
+            ICCOA_LOGI(TAG, "OEM media took focus (activeEntConn=%d) while nav occluded -> releasing ent=167 immediately",
+                       st->active_ent_conn);
+            iccoa_audio_focus_end(sess->audio);
+            sess->bg_focus_released = true;
+            sess->stats.bg_focus_released = true;
+        }
+
         if (sess->pending_post_call_reacquire && !is_veh_hfp_busy_conn(st->active_conn)) {
             sess->pending_post_call_reacquire = false;
             sess->stats.pending_post_call_reacquire = false;
@@ -3352,6 +3467,8 @@ static iccoa_session_t *sess_alloc_common(const iccoa_session_options_t *opts,
              opts->flag_quiet_path ? opts->flag_quiet_path : ICCOA_FLAG_QUIET);
     snprintf(s->flag_no_audio_watchdog_path, sizeof(s->flag_no_audio_watchdog_path), "%s",
              opts->flag_no_audio_watchdog_path ? opts->flag_no_audio_watchdog_path : ICCOA_FLAG_NO_AUDIO_WATCHDOG);
+    snprintf(s->flag_no_bg_nav_audio_path, sizeof(s->flag_no_bg_nav_audio_path), "%s",
+             "/tmp/iccoa_no_bg_nav_audio");
     snprintf(s->idr_req_path, sizeof(s->idr_req_path), "%s",
              opts->idr_req_path ? opts->idr_req_path : ICCOA_CLUSTER_IDR_REQ_PATH);
     snprintf(s->rtsp_pres_url, sizeof(s->rtsp_pres_url), "rtsp://127.0.0.1/wfd1.0/streamid=0");
@@ -3680,8 +3797,15 @@ static void sess_reset_protocol_state(iccoa_session_t *sess, iccoa_xport_mode_t 
     sess->foreground                 = true;
     sess->view_occluded              = false;
     sess->bg_focus_released          = false;
+    sess->stats.bg_focus_released    = false;
     sess->deferred_bg_focus_release  = false;
     sess->call_signal_active         = false;
+    sess->nav_active                 = false;
+    sess->last_nav_diag_ms           = 0u;
+    sess->last_nav_diag_len          = 0u;
+    sess->last_nav_diag_icon_len     = 0u;
+    sess->last_nav_diag_unk_mask     = 0u;
+    sess->last_nav_diag_op[0]        = '\0';
     sess->pending_post_call_reacquire = false;
     sess->last_video_hb_ms           = 0u;
     sess->touch_down                 = false;

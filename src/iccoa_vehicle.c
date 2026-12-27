@@ -910,19 +910,15 @@ static int parse_roundabout_exit_num(const char *s) {
     return 0;
 }
 
-/* Map ICCOA NotifyNavigationInfo operation text to VWClusterNav Mapper.java iAP2 MT_* constants */
-int iccoa_hud_map_operation(const char *operation, const char *fallback_title,
-                            uint32_t *out_iap_type, uint32_t *out_junction_type) {
-    const char *s = (operation && operation[0]) ? operation :
-                    ((fallback_title && fallback_title[0]) ? fallback_title : "");
-    uint32_t mt = 5u; /* MT_FOLLOW_ROAD default */
-    uint32_t jt = 0u; /* JUNCTION_SINGLE_INTERSECTION */
-
-    if (!s[0]) {
-        if (out_iap_type) *out_iap_type = mt;
-        if (out_junction_type) *out_junction_type = jt;
-        return 0;
-    }
+/* Map a single guidance text string to VWClusterNav iAP2 MT_* constant.
+ * When strict_phrases=true (used for road-name `where` fallback), ONLY match unambiguous
+ * maneuver phrases (never bare single chars like "左"/"右" that could hit road names). */
+static bool hud_match_text(const char *s, bool strict_phrases,
+                           uint32_t *out_iap_type, uint32_t *out_junction_type) {
+    if (!s || !s[0]) return false;
+    uint32_t mt = 5u;
+    uint32_t jt = 0u;
+    bool matched = false;
 
     /* 1. Destination / Arrival */
     if (strstr(s, "\xE5\x88\xB0\xE8\xBE\xBE") != NULL ||       /* 到达 */
@@ -930,9 +926,12 @@ int iccoa_hud_map_operation(const char *operation, const char *fallback_title,
         strstr(s, "\xE7\x9B\xAE\xE7\x9A\x84\xE5\x9C\xB0") != NULL || /* 目的地 */
         ci_contains(s, "arrive") || ci_contains(s, "destination")) {
         mt = 12u; /* MT_ARRIVE_AT_DESTINATION */
+        matched = true;
     }
     /* 2. Roundabout */
-    else if (strstr(s, "\xE7\x8E\xAF\xE5\xB2\x9B") != NULL || ci_contains(s, "roundabout")) {
+    else if (strstr(s, "\xE7\x8E\xAF\xE5\xB2\x9B") != NULL ||  /* 环岛 */
+             strstr(s, "\xE8\xBD\xAC\xE7\x9B\x98") != NULL ||  /* 转盘 */
+             ci_contains(s, "roundabout")) {
         jt = 1u; /* JUNCTION_ROUNDABOUT */
         int ex = parse_roundabout_exit_num(s);
         if (ex >= 1 && ex <= 9) {
@@ -943,58 +942,118 @@ int iccoa_hud_map_operation(const char *operation, const char *fallback_title,
         } else {
             mt = 6u; /* MT_ENTER_ROUNDABOUT */
         }
+        matched = true;
     }
     /* 3. U-Turn */
     else if (strstr(s, "\xE6\x8E\x89\xE5\xA4\xB4") != NULL ||  /* 掉头 */
              strstr(s, "\xE8\xB0\x83\xE5\xA4\xB4") != NULL ||  /* 调头 */
+             strstr(s, "\xE5\x9B\x9E\xE8\xBD\xAC") != NULL ||  /* 回转 */
+             strstr(s, "U\xE5\xBD\xA2") != NULL ||             /* U形 */
              ci_contains(s, "u-turn") || ci_contains(s, "uturn")) {
         mt = 4u; /* MT_U_TURN */
+        matched = true;
     }
     /* 4. Highway Exit / Ramp */
     else if (strstr(s, "\xE5\x87\xBA\xE5\x8F\xA3") != NULL ||  /* 出口 */
              strstr(s, "\xE9\xA9\xB6\xE5\x87\xBA") != NULL ||  /* 驶出 */
+             strstr(s, "\xE4\xB8\x8B\xE5\x8C\x9D\xE9\x81\x93") != NULL || /* 下匝道 */
              ci_contains(s, "off-ramp") || ci_contains(s, "off ramp") || ci_contains(s, "exit")) {
         if (strstr(s, "\xE5\xB7\xA6") != NULL || ci_contains(s, "left"))       mt = 22u; /* MT_HIGHWAY_OFF_RAMP_LEFT */
         else if (strstr(s, "\xE5\x8F\xB3") != NULL || ci_contains(s, "right")) mt = 23u; /* MT_HIGHWAY_OFF_RAMP_RIGHT */
         else                                                                   mt = 8u;  /* MT_OFF_RAMP */
+        matched = true;
     } else if (strstr(s, "\xE5\x8C\x9D\xE9\x81\x93") != NULL || ci_contains(s, "on-ramp") || ci_contains(s, "ramp")) {
         mt = 9u; /* MT_ON_RAMP */
+        matched = true;
     }
     /* 5. Sharp / Slight / Keep turns (check BEFORE generic left/right!) */
     else if (strstr(s, "\xE5\xB7\xA6\xE5\x90\x8E") != NULL ||  /* 左后 */
              strstr(s, "\xE6\x80\xA5\xE5\xB7\xA6") != NULL ||  /* 急左 */
              ci_contains(s, "sharp left")) {
         mt = 47u; /* MT_SHARP_LEFT_TURN */
+        matched = true;
     } else if (strstr(s, "\xE5\x8F\xB3\xE5\x90\x8E") != NULL || /* 右后 */
                strstr(s, "\xE6\x80\xA5\xE5\x8F\xB3") != NULL || /* 急右 */
                ci_contains(s, "sharp right")) {
         mt = 48u; /* MT_SHARP_RIGHT_TURN */
+        matched = true;
     } else if (strstr(s, "\xE5\xB7\xA6\xE5\x89\x8D") != NULL || /* 左前 */
                strstr(s, "\xE7\xA8\x8D\xE5\xB7\xA6") != NULL || /* 稍左 */
+               strstr(s, "\xE5\x81\x8F\xE5\xB7\xA6") != NULL || /* 偏左 */
                ci_contains(s, "slight left")) {
         mt = 49u; /* MT_SLIGHT_LEFT_TURN */
+        matched = true;
     } else if (strstr(s, "\xE5\x8F\xB3\xE5\x89\x8D") != NULL || /* 右前 */
                strstr(s, "\xE7\xA8\x8D\xE5\x8F\xB3") != NULL || /* 稍右 */
+               strstr(s, "\xE5\x81\x8F\xE5\x8F\xB3") != NULL || /* 偏右 */
                ci_contains(s, "slight right")) {
         mt = 50u; /* MT_SLIGHT_RIGHT_TURN */
+        matched = true;
     } else if (strstr(s, "\xE9\x9D\xA0\xE5\xB7\xA6") != NULL || ci_contains(s, "keep left")) {
         mt = 13u; /* MT_KEEP_LEFT */
+        matched = true;
     } else if (strstr(s, "\xE9\x9D\xA0\xE5\x8F\xB3") != NULL || ci_contains(s, "keep right")) {
         mt = 14u; /* MT_KEEP_RIGHT */
+        matched = true;
     }
     /* 6. Standard Left / Right / Straight */
-    else if (strstr(s, "\xE5\xB7\xA6") != NULL || ci_contains(s, "left")) {
+    else if (strstr(s, "\xE5\xB7\xA6\xE8\xBD\xAC") != NULL ||  /* 左转 */
+             strstr(s, "\xE5\x90\x91\xE5\xB7\xA6") != NULL ||  /* 向左 */
+             strstr(s, "\xE5\xBE\x80\xE5\xB7\xA6") != NULL ||  /* 往左 */
+             (!strict_phrases && strstr(s, "\xE5\xB7\xA6") != NULL) || /* 左 */
+             (!strict_phrases && ci_contains(s, "left"))) {
         mt = 1u; /* MT_LEFT_TURN */
-    } else if (strstr(s, "\xE5\x8F\xB3") != NULL || ci_contains(s, "right")) {
+        matched = true;
+    } else if (strstr(s, "\xE5\x8F\xB3\xE8\xBD\xAC") != NULL || /* 右转 */
+               strstr(s, "\xE5\x90\x91\xE5\x8F\xB3") != NULL || /* 向右 */
+               strstr(s, "\xE5\xBE\x80\xE5\x8F\xB3") != NULL || /* 往右 */
+               (!strict_phrases && strstr(s, "\xE5\x8F\xB3") != NULL) || /* 右 */
+               (!strict_phrases && ci_contains(s, "right"))) {
         mt = 2u; /* MT_RIGHT_TURN */
+        matched = true;
     } else if (strstr(s, "\xE7\x9B\xB4\xE8\xA1\x8C") != NULL || /* 直行 */
+               strstr(s, "\xE6\xB2\xBF\xE5\xBD\x93\xE5\x89\x8D") != NULL || /* 沿当前 */
                ci_contains(s, "straight")) {
         mt = 3u; /* MT_STRAIGHT_AHEAD */
+        matched = true;
+    }
+
+    if (matched) {
+        if (out_iap_type) *out_iap_type = mt;
+        if (out_junction_type) *out_junction_type = jt;
+    }
+    return matched;
+}
+
+/* Map ICCOA NotifyNavigationInfo operation text to VWClusterNav Mapper.java iAP2 MT_* constants.
+ * v2.0.16 (Issue #2): if `operation` is empty or unmatched (e.g. Baidu Maps numeric/generic op),
+ * fall back to `fallback_title` (title1), then unambiguous phrases in `fallback_where`. */
+int iccoa_hud_map_operation_ex(const char *operation, const char *fallback_title,
+                               const char *fallback_where,
+                               uint32_t *out_iap_type, uint32_t *out_junction_type,
+                               bool *out_matched) {
+    uint32_t mt = 5u; /* MT_FOLLOW_ROAD default */
+    uint32_t jt = 0u; /* JUNCTION_SINGLE_INTERSECTION */
+    bool matched = false;
+
+    if (hud_match_text(operation, false, &mt, &jt)) {
+        matched = true;
+    } else if (hud_match_text(fallback_title, false, &mt, &jt)) {
+        matched = true;
+    } else if (hud_match_text(fallback_where, true, &mt, &jt)) {
+        matched = true;
     }
 
     if (out_iap_type) *out_iap_type = mt;
     if (out_junction_type) *out_junction_type = jt;
+    if (out_matched) *out_matched = matched;
     return 0;
+}
+
+int iccoa_hud_map_operation(const char *operation, const char *fallback_title,
+                            uint32_t *out_iap_type, uint32_t *out_junction_type) {
+    return iccoa_hud_map_operation_ex(operation, fallback_title, NULL,
+                                      out_iap_type, out_junction_type, NULL);
 }
 
 int iccoa_hud_format_state(const iccoa_hud_nav_t *nav, char *out_buf, size_t cap) {
@@ -1035,7 +1094,8 @@ int iccoa_hud_format_state(const iccoa_hud_nav_t *nav, char *out_buf, size_t cap
     }
 
     uint32_t iap_type = 5u, jtype = 0u;
-    (void)iccoa_hud_map_operation(nav->operation, nav->title1, &iap_type, &jtype);
+    (void)iccoa_hud_map_operation_ex(nav->operation, nav->title1, nav->where,
+                                     &iap_type, &jtype, NULL);
     uint32_t dist_m = iccoa_hud_parse_distance_meters(nav->distance, nav->distance_unit);
 
     char road[256], desc[128], cur_road[128], exit_info[128];

@@ -892,6 +892,25 @@ static void test_vehicle_status_udp_and_hud_interlock(void) {
     CHECK(strstr(fbuf, "current_slot:n:-1\n") != NULL);
     CHECK(strstr(fbuf, "slot_0_type:") == NULL);
 
+    /* v2.0.16 regression (Issue #2): Baidu Maps operation aliases, fallback to title1/where,
+     * and road-name false-positive guard ("左家桥路" must NOT map to left turn!) */
+    bool matched = false;
+    mt = 0u; jt = 0u;
+    CHECK(iccoa_hud_map_operation_ex("\xE5\x90\x91\xE5\xB7\xA6\xE8\xBD\xAC", NULL, NULL, &mt, &jt, &matched) == 0); /* 向左转 */
+    CHECK(matched == true && mt == 1u);
+    CHECK(iccoa_hud_map_operation_ex("\xE5\x81\x8F\xE5\x8F\xB3\xE8\xA1\x8C\xE9\xA9\xB6", NULL, NULL, &mt, &jt, &matched) == 0); /* 偏右行驶 */
+    CHECK(matched == true && mt == 50u);
+    CHECK(iccoa_hud_map_operation_ex("\xE4\xB8\x8B\xE5\x8C\x9D\xE9\x81\x93", NULL, NULL, &mt, &jt, &matched) == 0); /* 下匝道 */
+    CHECK(matched == true && mt == 8u);
+    CHECK(iccoa_hud_map_operation_ex("\xE8\xBD\xAC\xE7\x9B\x98", NULL, NULL, &mt, &jt, &matched) == 0); /* 转盘 */
+    CHECK(matched == true && mt == 6u && jt == 1u);
+    CHECK(iccoa_hud_map_operation_ex("unknown_op", "\xE5\x8F\xB3\xE8\xBD\xAC", NULL, &mt, &jt, &matched) == 0); /* fallback title1: 右转 */
+    CHECK(matched == true && mt == 2u);
+    CHECK(iccoa_hud_map_operation_ex("", "", "\xE5\xB7\xA6\xE5\xAE\xB6\xE6\xA1\xA5\xE8\xB7\xAF", &mt, &jt, &matched) == 0); /* road: 左家桥路 */
+    CHECK(matched == false && mt == 5u);
+    CHECK(iccoa_hud_map_operation_ex("", "", "\xE5\x89\x8D\xE6\x96\xB9\xE5\xB7\xA6\xE8\xBD\xAC\xE8\xBF\x9B\xE5\x85\xA5\xE4\xB8\xBB\xE8\xB7\xAF", &mt, &jt, &matched) == 0); /* 前方左转进入主路 */
+    CHECK(matched == true && mt == 1u);
+
     iccoa_vehicle_destroy(veh);
     remove(test_hud_path);
     remove(test_br_path);
