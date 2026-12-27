@@ -1320,6 +1320,15 @@ void iccoa_auth_session_set_pin(iccoa_auth_session_t *sess, const char *pin) {
     }
 }
 
+void iccoa_auth_session_set_alt_pin(iccoa_auth_session_t *sess, const char *alt_pin) {
+    if (!sess) return;
+    if (alt_pin && alt_pin[0] != '\0') {
+        snprintf(sess->alt_pin_override, sizeof(sess->alt_pin_override), "%s", alt_pin);
+    } else {
+        sess->alt_pin_override[0] = '\0';
+    }
+}
+
 static int pack_auth_response_packet(const iccoa_ucar_header_t *req_hdr,
                                      const iccoa_pb_auth_response_t *resp,
                                      uint8_t *out_pkt, size_t out_cap, size_t *out_len) {
@@ -1433,7 +1442,24 @@ int iccoa_auth_handle_request(iccoa_auth_session_t *sess,
                                    req.random, req.random_len,
                                    req.auth_pk, req.auth_pk_len,
                                    expected_hmac);
-        if (rc != ICCOA_OK || !iccoa_crypto_ct_equal(expected_hmac, req.auth_pk_hmac, ICCOA_HMAC_LEN)) {
+        bool hmac_ok = (rc == ICCOA_OK &&
+                        iccoa_crypto_ct_equal(expected_hmac, req.auth_pk_hmac, ICCOA_HMAC_LEN));
+        if (!hmac_ok && sess->alt_pin_override[0] != '\0') {
+            size_t alt_len = strlen(sess->alt_pin_override);
+            if (alt_len >= 6u) {
+                uint8_t alt_hmac[ICCOA_HMAC_LEN];
+                int arc = iccoa_crypto_pin_hmac((const uint8_t *)sess->alt_pin_override, alt_len,
+                                                req.random, req.random_len,
+                                                req.auth_pk, req.auth_pk_len,
+                                                alt_hmac);
+                if (arc == ICCOA_OK &&
+                    iccoa_crypto_ct_equal(alt_hmac, req.auth_pk_hmac, ICCOA_HMAC_LEN)) {
+                    hmac_ok = true;
+                    ICCOA_LOGI(TAG, "AUTH PIN_HMAC matched secondary BLE push-PIN fallback");
+                }
+            }
+        }
+        if (!hmac_ok) {
             iccoa_pb_auth_response_t err_resp;
             memset(&err_resp, 0, sizeof(err_resp));
             fill_auth_response_v15_meta(&err_resp, &sess->cfg, selected_wm, ICCOA_AUTH_RES_INTERNAL_ERROR);

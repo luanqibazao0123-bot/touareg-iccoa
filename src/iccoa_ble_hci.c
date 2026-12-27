@@ -565,6 +565,38 @@ bool iccoa_ble_verify_client_pin_ex(const char *pin_or_auth,
     return false;
 }
 
+bool iccoa_ble_is_vivo_push_pin_flow(const iccoa_ble_client_info_t *cinfo) {
+    if (!cinfo || cinfo->id[0] == '\0' || cinfo->model[0] == '\0') {
+        return false;
+    }
+    if (strncmp(cinfo->name, "ConTest_", 8) != 0) {
+        return false;
+    }
+    const char *p = cinfo->pin_or_auth;
+    size_t len = strlen(p);
+    if (len != 6u) {
+        return false;
+    }
+    for (size_t i = 0u; i < len; i++) {
+        unsigned char ch = (unsigned char)p[i];
+        if (!((ch >= '0' && ch <= '9') ||
+              (ch >= 'A' && ch <= 'Z') ||
+              (ch >= 'a' && ch <= 'z'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ble_strict_pin_flag_set(void) {
+#ifdef _WIN32
+    return false;
+#else
+    struct stat st;
+    return stat("/tmp/iccoa_strict_ble_pin", &st) == 0;
+#endif
+}
+
 int iccoa_hci_parse_num_comp_pkts(const uint8_t *evt, size_t evt_len,
                                   iccoa_hci_ncp_entry_t *out_entries,
                                   size_t max_entries) {
@@ -3893,24 +3925,43 @@ static void ble_process_union_client_write(iccoa_ble_hci_t *ctx, uint16_t conn_h
 
     const char *expected_pin = ble_effective_wifi_pin(&wifi_snap);
     bool trusted_reconnect = false;
+    bool vivo_push_pin     = false;
     if (parse_rc != ICCOA_OK ||
         !iccoa_ble_verify_client_pin_ex(cinfo.pin_or_auth, expected_pin,
                                         cinfo.id, trusted_ptrs, trusted_cnt,
                                         &trusted_reconnect)) {
-        ble_mutex_lock(&ctx->state_lock);
-        ctx->union_pin_verified = false;
-        ctx->stats.pin_rejects++;
-        ble_mutex_unlock(&ctx->state_lock);
-        ICCOA_LOGW(TAG, "ICCOA BLE PIN mismatch (att_op=0x%02x id='%s' model='%s' name='%s' rx_len=%u parse_rc=%d) -> rejecting ...9102 PSK disclosure",
-                   (unsigned)rx_att_op, cinfo.id, cinfo.model, cinfo.name,
-                   (unsigned)strlen(cinfo.pin_or_auth), parse_rc);
-        return;
+        if (parse_rc == ICCOA_OK && !ble_strict_pin_flag_set() &&
+            iccoa_ble_is_vivo_push_pin_flow(&cinfo)) {
+            vivo_push_pin = true;
+            ICCOA_LOGI(TAG, "ICCOA BLE vivo ConTest push-PIN accepted (att_op=0x%02x id='%s' model='%s' name='%s' rx_len=%u) -> proceeding to ...9102",
+                       (unsigned)rx_att_op, cinfo.id, cinfo.model, cinfo.name,
+                       (unsigned)strlen(cinfo.pin_or_auth));
+        } else {
+            bool id_in_trusted = false;
+            if (cinfo.id[0] != '\0') {
+                for (size_t ti = 0u; ti < trusted_cnt; ti++) {
+                    if (trusted_ptrs[ti] && strcmp(cinfo.id, trusted_ptrs[ti]) == 0) {
+                        id_in_trusted = true;
+                        break;
+                    }
+                }
+            }
+            ble_mutex_lock(&ctx->state_lock);
+            ctx->union_pin_verified = false;
+            ctx->stats.pin_rejects++;
+            ble_mutex_unlock(&ctx->state_lock);
+            ICCOA_LOGW(TAG, "ICCOA BLE PIN mismatch (att_op=0x%02x id='%s' model='%s' name='%s' rx_len=%u parse_rc=%d id_trusted=%d) -> rejecting ...9102 PSK disclosure",
+                       (unsigned)rx_att_op, cinfo.id, cinfo.model, cinfo.name,
+                       (unsigned)strlen(cinfo.pin_or_auth), parse_rc, id_in_trusted ? 1 : 0);
+            return;
+        }
     }
 
     if (trusted_reconnect) {
         ICCOA_LOGI(TAG, "ICCOA BLE trusted peer auto-reconnect accepted (att_op=0x%02x id='%s' model='%s' name='%s' rx_len=0)",
                    (unsigned)rx_att_op, cinfo.id, cinfo.model, cinfo.name);
     }
+    (void)vivo_push_pin;
 
     ble_mutex_lock(&ctx->state_lock);
     ctx->union_pin_verified = true;

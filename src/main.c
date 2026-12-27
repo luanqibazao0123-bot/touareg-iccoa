@@ -145,6 +145,8 @@ typedef struct daemon_bridge {
     bool                   ble_handshake_pending;
     uint64_t               ble_handshake_ms;
     char                   ble_client_model[64];
+    char                   ble_pending_alt_pin[16];
+    uint64_t               ble_pending_alt_pin_ms;
 } daemon_bridge_t;
 
 static void bridge_lock(daemon_bridge_t *b) {
@@ -264,12 +266,21 @@ static void ble_cb_client_info(void *user, const iccoa_ble_client_info_t *client
     daemon_bridge_t *b = (daemon_bridge_t *)user;
     if (!b || !client) return;
 
-    const char *auth_kind = (client->pin_or_auth[0] == '{') ? "paired_json"
-                          : ((client->pin_or_auth[0] == '\0') ? "trusted_peer" : "wifi_pin");
+    bool is_vivo_push_pin = iccoa_ble_is_vivo_push_pin_flow(client);
+    const char *auth_kind = is_vivo_push_pin ? "vivo_push_pin"
+                          : ((client->pin_or_auth[0] == '{') ? "paired_json"
+                          : ((client->pin_or_auth[0] == '\0') ? "trusted_peer" : "wifi_pin"));
     bridge_lock(b);
     b->ble_handshake_pending = true;
     b->ble_handshake_ms      = iccoa_monotonic_ms();
     snprintf(b->ble_client_model, sizeof(b->ble_client_model), "%s", client->model);
+    if (is_vivo_push_pin) {
+        snprintf(b->ble_pending_alt_pin, sizeof(b->ble_pending_alt_pin), "%s", client->pin_or_auth);
+        b->ble_pending_alt_pin_ms = b->ble_handshake_ms;
+    } else {
+        b->ble_pending_alt_pin[0] = '\0';
+        b->ble_pending_alt_pin_ms = 0u;
+    }
     bridge_unlock(b);
 
     ICCOA_LOGI(TAG, "BLE UnionShare ...9101 RX: id='%s' model='%s' name='%s' band=%d type=%d cccd=%d auth=%s",
@@ -1390,12 +1401,25 @@ int main(int argc, char **argv) {
             /* Check BLE UnionShare ...9101 handshake trigger from BLE worker thread
              * (v2.0.3 P0: NEVER overwrite wifi_sess fixed 6-digit cfg.wifi_pin with client code!) */
             bool hs_now = false;
+            char hs_alt_pin[16];
+            hs_alt_pin[0] = '\0';
             bridge_lock(&bridge);
             if (bridge.ble_handshake_pending) {
                 hs_now = true;
                 bridge.ble_handshake_pending = false;
+                if (bridge.ble_pending_alt_pin[0] != '\0' &&
+                    now_ms >= bridge.ble_pending_alt_pin_ms &&
+                    (now_ms - bridge.ble_pending_alt_pin_ms) <= 60000u) {
+                    snprintf(hs_alt_pin, sizeof(hs_alt_pin), "%s", bridge.ble_pending_alt_pin);
+                }
+                bridge.ble_pending_alt_pin[0] = '\0';
+                bridge.ble_pending_alt_pin_ms = 0u;
             }
             bridge_unlock(&bridge);
+
+            if (hs_now && wifi_sess) {
+                iccoa_session_set_alt_pin_override(wifi_sess, hs_alt_pin[0] ? hs_alt_pin : NULL);
+            }
 
             if (hs_now) {
                 if (!wifi_hooks_active && wifi_ap) {
@@ -1571,6 +1595,7 @@ int main(int argc, char **argv) {
                          * (zero listen vacuum!) so reconnect #2 / #3 attaches immediately with 0 FD churn. */
                         iccoa_session_reset_wifi_peer(wifi_sess);
                         iccoa_session_set_pin_override(wifi_sess, cfg.wifi_pin);
+                        iccoa_session_set_alt_pin_override(wifi_sess, NULL);
                         bool prefer_rtp_tcp = (ap_info.freq_mhz > 0u && ap_info.freq_mhz < 5000u);
                         iccoa_session_set_wifi_prefer_rtp_tcp(wifi_sess, prefer_rtp_tcp);
                         iccoa_session_set_wifi_freq_mhz(wifi_sess, ap_info.freq_mhz);

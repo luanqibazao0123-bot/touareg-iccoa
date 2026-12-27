@@ -1695,9 +1695,9 @@ static void test_suite_e2e_s26u_full_session_and_quick_reconnect(void) {
  * ============================================================================ */
 
 static void test_suite_v11_aoa_wire_and_urb_validation(void) {
-    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.16") == 0);
-    CHECK(strcmp(ICCOA_VERSION, "2.0.16") == 0);
-    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.16") == 0);
+    CHECK(strcmp(ICCOA_DAEMON_VERSION, "2.0.17") == 0);
+    CHECK(strcmp(ICCOA_VERSION, "2.0.17") == 0);
+    CHECK(strcmp(ICCOA_VERSION_STR, "2.0.17") == 0);
     CHECK(strcmp(iccoa_err_str(ICCOA_ERR_USB_UNPLUGGED), "USB_UNPLUGGED") == 0);
     CHECK(strcmp(ICCOA_SDK_VERSION, "v1.5.1-touareg-qnx") == 0);
     CHECK(ICCOA_MPEGTS_IDLE_FLUSH_MS == 150u);
@@ -5135,7 +5135,7 @@ static void test_suite_v2016_bg_nav_audio_and_baidu_hud(void) {
 
 int main(void) {
     (void)iccoa_log_init(NULL, ICCOA_LOG_WARN, false);
-    printf("=== touareg-iccoa v2.0.16 End-to-End S26U + vivo/iQOO (OriginOS 6) Integration Test ===\n");
+    printf("=== touareg-iccoa v2.0.17 End-to-End S26U + vivo/iQOO (OriginOS 6) Integration Test ===\n");
     RUN_SUITE(test_suite_usb_filters_and_aoa_serial);
     RUN_SUITE(test_suite_e2e_s26u_full_session_and_quick_reconnect);
     RUN_SUITE(test_suite_v11_aoa_wire_and_urb_validation);

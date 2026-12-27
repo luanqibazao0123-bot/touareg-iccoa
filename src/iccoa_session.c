@@ -1315,7 +1315,15 @@ static void sess_handle_control_pkt(iccoa_session_t *s, const uint8_t *pkt, size
                                 ihex[hi * 2u + 1u] = hd[nav.direction_icon[hi] & 0x0Fu];
                             }
                             ihex[ih_n * 2u] = '\0';
-                            ICCOA_LOGW(TAG, "NotifyNavigationInfo diag icon_head(%u/%uB): %s raw(%u/%uB): %s",
+                            uint32_t png_w = 0u, png_h = 0u;
+                            if (nav.direction_icon_len >= 24u &&
+                                nav.direction_icon[0] == 0x89u && nav.direction_icon[1] == 0x50u &&
+                                nav.direction_icon[2] == 0x4Eu && nav.direction_icon[3] == 0x47u) {
+                                png_w = iccoa_rd_be32(nav.direction_icon + 16u);
+                                png_h = iccoa_rd_be32(nav.direction_icon + 20u);
+                            }
+                            ICCOA_LOGW(TAG, "NotifyNavigationInfo diag png=%ux%u icon_head(%u/%uB): %s raw(%u/%uB): %s",
+                                       (unsigned)png_w, (unsigned)png_h,
                                        (unsigned)ih_n, (unsigned)nav.direction_icon_len, ihex,
                                        (unsigned)dump_n, (unsigned)body_len, hex);
                         } else {
@@ -3598,6 +3606,13 @@ void iccoa_session_set_pin_override(iccoa_session_t *sess, const char *pin) {
     iccoa_session_set_pin(sess, pin);
 }
 
+void iccoa_session_set_alt_pin_override(iccoa_session_t *sess, const char *alt_pin) {
+    if (!sess) return;
+    sess_lock(&sess->lock);
+    iccoa_auth_session_set_alt_pin(&sess->auth, alt_pin);
+    sess_unlock(&sess->lock);
+}
+
 void iccoa_session_set_wifi_prefer_rtp_tcp(iccoa_session_t *sess, bool prefer_tcp) {
     if (!sess) return;
     sess_lock(&sess->lock);
@@ -4191,7 +4206,7 @@ int iccoa_session_tick(iccoa_session_t *sess, uint64_t now_ms) {
     }
     sess_unlock(&sess->lock);
     if (view_hide_expired) {
-        ICCOA_LOGI(TAG, "VIEW_RECT(0) persisted >=%ums -> entering background & releasing audio focus",
+        ICCOA_LOGI(TAG, "VIEW_RECT(0) persisted >=%ums -> entering background & evaluating audio focus",
                    (unsigned)sess->view_hide_debounce_ms);
         sess_sync_foreground(sess);
     }

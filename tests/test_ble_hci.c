@@ -3400,6 +3400,85 @@ static void test_v207_trusted_ids_auto_reconnect_and_obj_auth(void) {
     (void)remove(port_file);
 }
 
+static void test_v2017_vivo_contest_push_pin(void) {
+    /* 19a. Pure matcher strict checks */
+    iccoa_ble_client_info_t ci;
+    memset(&ci, 0, sizeof(ci));
+    snprintf(ci.id, sizeof(ci.id), "c39cd3");
+    snprintf(ci.model, sizeof(ci.model), "Mini");
+    snprintf(ci.name, sizeof(ci.name), "ConTest_53b");
+    snprintf(ci.pin_or_auth, sizeof(ci.pin_or_auth), "739184");
+    TEST_CHECK(iccoa_ble_is_vivo_push_pin_flow(&ci), "vivo ConTest 6-char pin must match");
+
+    /* Alphanumeric 6-char code also allowed */
+    snprintf(ci.pin_or_auth, sizeof(ci.pin_or_auth), "aB3x9Z");
+    TEST_CHECK(iccoa_ble_is_vivo_push_pin_flow(&ci), "alphanumeric 6-char pin must match");
+
+    /* Negative guards: wrong name, empty id/model, wrong length, special chars */
+    snprintf(ci.name, sizeof(ci.name), "SamsungS26");
+    TEST_CHECK(!iccoa_ble_is_vivo_push_pin_flow(&ci), "non-ConTest name must NOT match");
+    snprintf(ci.name, sizeof(ci.name), "ConTest_53b");
+    ci.id[0] = '\0';
+    TEST_CHECK(!iccoa_ble_is_vivo_push_pin_flow(&ci), "empty id must NOT match");
+    snprintf(ci.id, sizeof(ci.id), "c39cd3");
+    ci.model[0] = '\0';
+    TEST_CHECK(!iccoa_ble_is_vivo_push_pin_flow(&ci), "empty model must NOT match");
+    snprintf(ci.model, sizeof(ci.model), "Mini");
+    snprintf(ci.pin_or_auth, sizeof(ci.pin_or_auth), "12345");
+    TEST_CHECK(!iccoa_ble_is_vivo_push_pin_flow(&ci), "5-char pin must NOT match");
+    snprintf(ci.pin_or_auth, sizeof(ci.pin_or_auth), "123-56");
+    TEST_CHECK(!iccoa_ble_is_vivo_push_pin_flow(&ci), "non-alnum pin must NOT match");
+
+    /* 19b. End-to-end BLE ...9101 -> ...9102 notification with vivo ConTest push-PIN */
+    mock_rtl_ctrl_t m;
+    mock_init(&m, 0x64CDu, 1u);
+
+    iccoa_ble_hci_config_t cfg;
+    iccoa_ble_hci_config_init_defaults(&cfg);
+    cfg.hub_port_file[0] = '\0';
+    snprintf(cfg.wifi.ssid, sizeof(cfg.wifi.ssid), "VW_WLAN_4677");
+    snprintf(cfg.wifi.psk, sizeof(cfg.wifi.psk), "SecretVivoPsk!");
+    snprintf(cfg.wifi.wifi_pin, sizeof(cfg.wifi.wifi_pin), "123456");
+
+    cb_rec_t rec;
+    memset(&rec, 0, sizeof(rec));
+    iccoa_ble_hci_callbacks_t cbs;
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.on_client_info = rec_on_client;
+    cbs.on_notify_sent = rec_on_notify;
+    cbs.user           = &rec;
+
+    iccoa_ble_hci_t *ctx = iccoa_ble_hci_create(mock_as_transport(&m), &cfg, &cbs);
+    TEST_CHECK(ctx != NULL && iccoa_ble_hci_init(ctx) == ICCOA_OK, "init failed");
+
+    const uint16_t h1 = 0x0018u;
+    mock_inject_le_connect(&m, h1);
+    drain_engine(ctx);
+    uint8_t mtu_req[3] = { ICCOA_ATT_OP_EXCHANGE_MTU_REQ, 0x00, 0x02 };
+    mock_inject_peer_att(&m, h1, mtu_req, sizeof(mtu_req), 27u);
+    drain_engine(ctx);
+
+    const char *vivo_json =
+        "{\"id\":\"c39cd3\",\"model\":\"Mini\",\"name\":\"ConTest_53b\","
+        "\"pinCodeOrAuthentication\":\"739184\",\"band\":1,\"type\":1002}";
+    uint8_t wp[512];
+    wp[0] = ICCOA_ATT_OP_WRITE_CMD;
+    iccoa_wr_le16(wp + 1u, ICCOA_BLE_HDL_UNION_RX_VAL);
+    memcpy(wp + 3u, vivo_json, strlen(vivo_json));
+    mock_inject_peer_att(&m, h1, wp, 3u + strlen(vivo_json), 27u);
+    drain_engine(ctx);
+
+    iccoa_ble_hci_stats_t st;
+    iccoa_ble_hci_get_stats(ctx, &st);
+    TEST_CHECK(st.pin_rejects == 0u && st.server_notifies_tx == 1u,
+               "vivo ConTest push-PIN must pass and emit ...9102 notification");
+    TEST_CHECK(rec.client_calls == 1 && strcmp(rec.last_client.pin_or_auth, "739184") == 0,
+               "callback must receive pushed 6-char pin for AUTH alt_pin fallback");
+
+    iccoa_ble_hci_destroy(ctx);
+    mock_destroy(&m);
+}
+
 int main(void) {
     iccoa_log_init(NULL, ICCOA_LOG_WARN, true);
     printf("============================================================\n");
@@ -3424,6 +3503,7 @@ int main(void) {
     RUN_TEST(test_v205_le_evt_mask_2pkt_window_dle_conn_update_and_ack);
     RUN_TEST(test_v206_qnx_bulk_out_async_tx_classify);
     RUN_TEST(test_v207_trusted_ids_auto_reconnect_and_obj_auth);
+    RUN_TEST(test_v2017_vivo_contest_push_pin);
 
     printf("============================================================\n");
     printf("  RESULT: %d passed, %d failed\n", g_pass, g_fail);

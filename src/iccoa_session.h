@@ -220,6 +220,7 @@ void iccoa_session_graceful_flush_disconnect(iccoa_session_t *sess, uint32_t flu
 /* v2.0 Update wireless/wired AUTH PIN override (e.g. fixed 6-digit wireless PIN) */
 void iccoa_session_set_pin(iccoa_session_t *sess, const char *pin);
 void iccoa_session_set_pin_override(iccoa_session_t *sess, const char *pin);
+void iccoa_session_set_alt_pin_override(iccoa_session_t *sess, const char *alt_pin);
 
 /* v2.0.3 / v2.0.7: Update wireless RTP/AVP/TCP preference & SoftAP center frequency (MHz) */
 void     iccoa_session_set_wifi_prefer_rtp_tcp(iccoa_session_t *sess, bool prefer_tcp);

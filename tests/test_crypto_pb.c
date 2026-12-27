@@ -971,6 +971,43 @@ static void test_v15_gcm_session_cache(void) {
     iccoa_crypto_free(&ctx);
 }
 
+static void test_v2017_auth_alt_pin_fallback(void) {
+    iccoa_crypto_ctx_t car_crypto, phone_crypto;
+    iccoa_p256_keypair_t phone_auth, phone_eph;
+    uint8_t na[32];
+    uint8_t req_pkt[1024], resp_pkt[1024];
+    size_t req_len = 0, resp_len = 0;
+
+    iccoa_config_t cfg;
+    iccoa_config_init_defaults(&cfg);
+    CHECK(iccoa_crypto_init(&car_crypto, NULL) == ICCOA_OK);
+    CHECK(iccoa_crypto_init(&phone_crypto, NULL) == ICCOA_OK);
+    CHECK(iccoa_crypto_load_or_create_identity(&car_crypto, &cfg) == ICCOA_OK);
+    CHECK(iccoa_crypto_p256_gen_keypair(&phone_crypto, &phone_auth) == ICCOA_OK);
+    CHECK(iccoa_crypto_p256_gen_keypair(&phone_crypto, &phone_eph) == ICCOA_OK);
+    CHECK(iccoa_crypto_random(&phone_crypto, na, sizeof(na)) == ICCOA_OK);
+
+    iccoa_auth_session_t sess;
+    CHECK(iccoa_auth_session_init(&sess, &car_crypto, &cfg) == ICCOA_OK);
+    iccoa_auth_session_set_pin(&sess, "123456");
+    iccoa_auth_session_set_alt_pin(&sess, "739184");
+
+    /* Wrong PIN (neither primary nor alt) must fail */
+    CHECK(build_phone_auth_request(&phone_crypto, &phone_auth, &phone_eph, na, "999999",
+                                   "c39cd3", "Mini", true, true, 1,
+                                   req_pkt, sizeof(req_pkt), &req_len) == ICCOA_OK);
+    CHECK(iccoa_auth_handle_packet(&sess, req_pkt, req_len, resp_pkt, sizeof(resp_pkt), &resp_len) == ICCOA_ERR_AUTH_PIN);
+
+    /* Secondary BLE push-PIN must pass */
+    CHECK(build_phone_auth_request(&phone_crypto, &phone_auth, &phone_eph, na, "739184",
+                                   "c39cd3", "Mini", true, true, 2,
+                                   req_pkt, sizeof(req_pkt), &req_len) == ICCOA_OK);
+    CHECK(iccoa_auth_handle_packet(&sess, req_pkt, req_len, resp_pkt, sizeof(resp_pkt), &resp_len) == ICCOA_OK);
+
+    iccoa_crypto_free(&car_crypto);
+    iccoa_crypto_free(&phone_crypto);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--cross-check") == 0) {
         return run_cross_check_cli(argc, argv);
@@ -986,6 +1023,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_aes_gcm_and_zero_passthrough);
     RUN_TEST(test_full_auth_handshake_and_persistence);
     RUN_TEST(test_v15_gcm_session_cache);
+    RUN_TEST(test_v2017_auth_alt_pin_fallback);
     printf("=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

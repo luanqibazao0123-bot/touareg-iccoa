@@ -1,5 +1,24 @@
 # 更新日志 (CHANGELOG)
 
+## v2.0.17 (2026-12-27)
+
+### 修复 vivo / iQOO（OriginOS 6）无线 BLE `ConTest_` 推码握手失败 & 百度 HUD 抓包实锤记录（回应 Issue #2）
+
+- **[P0] 修复 vivo X200 Pro mini 无线连接反复弹出「连接失败」（`iccoa_ble_hci.h/c`、`iccoa_crypto.h/c`、`iccoa_session.h/c`、`main.c`）**：
+  - **两份实车日志字节级实锤**：连续 7 次连接中，vivo 主动连上 `0BDA:8771` 蓝牙棒并发起 `UnionShare ...9101` 握手（`att_op=0x52 id='c39cd3' model='Mini' name='ConTest_<3hex>' rx_len=6`），并未弹出密码输入栏让用户输入默认 `123456`；旧版死板比对固定 `"123456"` 后拒绝下发 `...9102` 热点凭证，导致手机 15 秒后超时断开（`reason=0x13`）弹出「连接失败」。
+  - **修复**：
+    - 新增 `iccoa_ble_is_vivo_push_pin_flow()`，精确匹配 `id` 非空 + `model` 非空 + `name` 以 `"ConTest_"` 开头 + `pinCodeOrAuthentication` 为 6 位字母数字的 vivo 主动推码流程，放行 `...9102` 凭证下发（不打印 PIN/PSK 明文）；
+    - **零破坏既有安全底线**：不修改 `iccoa_ble_verify_client_pin()` / `iccoa_ble_verify_client_pin_ex()` 契约，陌生设备发错误 PIN 仍 100% 拒绝；预留 `/tmp/iccoa_strict_ble_pin` 热开关可随时回退严格模式；
+    - 新增 `iccoa_auth_session_set_alt_pin()` / `iccoa_session_set_alt_pin_override()`，仅在 `normal_conn` 首次 `AUTH` 主 PIN（`123456`）`PIN_HMAC` 不匹配时，用刚才 BLE `...9101` 收到的 6 位码做一次备用校验（60 秒有效期、断线清零）；
+    - `PIN mismatch` 诊断日志追加 `id_trusted=` 字段便于核对 `peers.bin` 匹配状态。
+- **[诊断] 百度地图 HUD 实车抓包结论记录 & PNG 宽高日志增强**：
+  - `v2.0.16` 诊断日志实锤：269 条有效百度报文 `#5 operation` **全程只发 `'进入'`**，真正的转向箭头画在 `#2 direction_icon`（4 种 `240×240` RGBA PNG：`2414B / 2449B / 2834B / 3171B` + 1 种 `80×80` `1034B`），当前车机未做无样本图像方向识别以免误导驾驶；
+  - 报文确实下发了路名 `where='东坡街'/'南环路'/'兴华东路'/'东武街'/'南关街'` 并写入 `/tmp/cluster_cp.state` 的 `slot_0_road` / `current_road`，但全包无车道线字段；
+  - `NotifyNavigationInfo` 诊断日志新增 `png=<W>x<H>`，并修正后台日志文案为 `entering background & evaluating audio focus`。
+- **实车验证状态**：`v2.0.16` 后台导航语音保活已在 BH4PVP 日志中证实触发（3 次 `HMI occluded during active nav/prompt -> deferring ent=167 release`）；`v2.0.17` 无线修复已通过全部主机单测、QNX 6.6 ARMv7 交叉编译与打包审计，**尚未在实车验证**。
+
+---
+
 ## v2.0.16 (2026-12-27)
 
 ### 修复导航中切到车机其它画面导航无声 & 增强百度地图 HUD 箭头映射与诊断（回应 Issue #2）

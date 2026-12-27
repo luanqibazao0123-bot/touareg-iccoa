@@ -369,6 +369,11 @@ bool iccoa_ble_verify_client_pin_ex(const char *pin_or_auth,
                                     size_t trusted_count,
                                     bool *out_trusted_reconnect);
 
+/* v2.0.17 (Issue #2): Match vivo OriginOS 6 wireless Jovi InCar push-PIN flow where
+ * the phone sends name="ConTest_<hex>" plus a phone-generated 6-char alphanumeric
+ * confirmation code (rx_len=6) on BLE ...9101 with NO PIN input box on the phone. */
+bool iccoa_ble_is_vivo_push_pin_flow(const iccoa_ble_client_info_t *cinfo);
+
 /* Parsed entry from HCI Number_Of_Completed_Packets (0x13) event. */
 typedef struct iccoa_hci_ncp_entry {
     uint16_t handle;

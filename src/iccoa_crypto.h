@@ -200,6 +200,7 @@ typedef struct iccoa_auth_session {
     iccoa_crypto_ctx_t *crypto;
     iccoa_config_t      cfg;
     char                pin_override[32];    /* if non-empty, overrides cfg.usb_pin */
+    char                alt_pin_override[32];/* optional secondary PIN (e.g. vivo BLE push-PIN) */
 
     bool                has_session_key;
     uint8_t             session_key[ICCOA_SESSION_KEY_LEN];
@@ -239,6 +240,7 @@ int  iccoa_auth_session_init(iccoa_auth_session_t *sess,
                              const iccoa_config_t *cfg);
 void iccoa_auth_session_reset(iccoa_auth_session_t *sess);
 void iccoa_auth_session_set_pin(iccoa_auth_session_t *sess, const char *pin);
+void iccoa_auth_session_set_alt_pin(iccoa_auth_session_t *sess, const char *alt_pin);
 
 /* Process incoming AUTH_REQUEST (cat=3, method=1) and build complete UCar AUTH_RESPONSE packet */
 int  iccoa_auth_handle_request(iccoa_auth_session_t *sess,
