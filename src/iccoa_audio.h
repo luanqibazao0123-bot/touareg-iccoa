@@ -60,6 +60,11 @@ extern "C" {
 #define ICCOA_AUDIO_MIC_FALLBACK_DEV    "/dev/snd/MIC3"
 #define ICCOA_AUDIO_MIC_FALLBACK2_DEV   "/dev/snd/SDS_UL"
 #define ICCOA_AUDIO_MIC_DEV_OVERRIDE    "/tmp/iccoa_mic_dev"
+#define ICCOA_AUDIO_NO_MIC_AES_PATH     "/tmp/iccoa_no_mic_aes"
+#define ICCOA_AUDIO_MIC_AES_HOLD_MS     280u    /* Cabin echo delay + reverb tail hold */
+#define ICCOA_AUDIO_MIC_AES_ECHO_Q8     10      /* ~-28 dB during pure far-end echo */
+#define ICCOA_AUDIO_MIC_AES_DT_Q8       115     /* ~-7 dB during double-talk */
+#define ICCOA_AUDIO_MIC_AES_QUIET_Q8    192     /* ~-2.5 dB normal call gain (avoids 30k clipping) */
 #define ICCOA_AUDIO_TEL_DEV             "/dev/snd/TEL6"
 #define ICCOA_AUDIO_TEL_CONN            168
 #define ICCOA_AUDIO_TEL_RATE            16000u
@@ -351,6 +356,11 @@ int  iccoa_audio_mic_start(iccoa_audio_t *ctx, int sample_rate, int channels,
                            iccoa_audio_mic_cb_t on_mic_pcm, void *user);
 void iccoa_audio_mic_stop(iccoa_audio_t *ctx);
 bool iccoa_audio_is_mic_active(const iccoa_audio_t *ctx);
+
+/* v2.0.15 Mode A software Acoustic Echo Suppressor (AES) + soft limiter (Q8 fixed-point).
+ * Returns applied gain in Q8 (10..256). */
+int  iccoa_audio_apply_mic_aes(int16_t *samples, size_t n_samples,
+                               int far_ref_peak, int *io_gain_q8);
 
 /* Master volume (0..100) & mute */
 void iccoa_audio_set_volume(iccoa_audio_t *ctx, int vol_0_100);

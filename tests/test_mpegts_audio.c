@@ -3118,6 +3118,45 @@ static void test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2(void) {
     printf("  [PASS] v2.0.7 wireless 200/320/520ms jitter buffer, wired zero-regression & underrun re-prebuf verified!\n");
 }
 
+static void test_v2015_mic_aes_echo_suppressor_and_limiter(void) {
+    printf("[TEST 14] v2.0.15 Mode A MIC software AES (echo suppress, double-talk, quiet, soft limiter)...\n");
+
+    int16_t blk[320];
+    int gain_q8 = ICCOA_AUDIO_MIC_AES_QUIET_Q8;
+
+    /* 1. Pure far-end echo (far=14000, near=5000 < 0.65*14000+1600=10700): converges to ~10/256 (-28dB) */
+    for (int k = 0; k < 20; k++) {
+        for (size_t i = 0; i < 320u; i++) blk[i] = (i & 1u) ? -5000 : 5000;
+        (void)iccoa_audio_apply_mic_aes(blk, 320u, 14000, &gain_q8);
+    }
+    CHECK(gain_q8 <= 12);
+    int16_t peak_echo = (blk[319] < 0) ? (int16_t)(-blk[319]) : blk[319];
+    CHECK(peak_echo <= 260); /* >= 25dB attenuation of far-end echo */
+
+    /* 2. Double-talk (far=10000, near=16000 >= 0.65*10000+1600=8100): ramps up toward 115/256 */
+    for (int k = 0; k < 25; k++) {
+        for (size_t i = 0; i < 320u; i++) blk[i] = (i & 1u) ? -16000 : 16000;
+        (void)iccoa_audio_apply_mic_aes(blk, 320u, 10000, &gain_q8);
+    }
+    CHECK(gain_q8 >= 100 && gain_q8 <= 120);
+
+    /* 3. Quiet far-end (far=0): smoothly recovers to 192/256 & soft-limits 30000 peak <= 24000 */
+    for (int k = 0; k < 40; k++) {
+        for (size_t i = 0; i < 320u; i++) blk[i] = (i & 1u) ? -30000 : 30000;
+        (void)iccoa_audio_apply_mic_aes(blk, 320u, 0, &gain_q8);
+    }
+    CHECK(gain_q8 >= 185 && gain_q8 <= 195);
+    int16_t peak_lim = 0;
+    for (size_t i = 0; i < 320u; i++) {
+        int16_t a = (blk[i] < 0) ? (int16_t)(-blk[i]) : blk[i];
+        if (a > peak_lim) peak_lim = a;
+    }
+    CHECK(peak_lim <= 24000 && peak_lim >= 19000);
+
+    g_tests_passed++;
+    printf("  [PASS] v2.0.15 MIC AES echo suppression (>=25dB), double-talk & soft limiter verified!\n");
+}
+
 int main(void) {
     printf("=== touareg-iccoa v1.9.3 AV/HMI Unit & Integration Test Suite ===\n");
     test_mpegts_pat_pmt_and_streaming_video_aud();
@@ -3133,6 +3172,7 @@ int main(void) {
     test_v191_three_bus_mix_mode_a_default_and_session_hfp();
     test_v192_stuck_112_ms_ent_self_heal_and_armed_hfp_restore();
     test_v207_wireless_jitter_buffer_underrun_and_lockfree_faad2();
-    printf("\nALL %d/13 TEST SUITES PASSED 100%%!\n", g_tests_passed);
+    test_v2015_mic_aes_echo_suppressor_and_limiter();
+    printf("\nALL %d/14 TEST SUITES PASSED 100%%!\n", g_tests_passed);
     return 0;
 }

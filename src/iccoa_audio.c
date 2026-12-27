@@ -734,6 +734,10 @@ struct iccoa_audio {
     uint64_t        mic_starts;
     uint64_t        mic_reuses;
     int             mic_window_peak;
+    int             mic_aes_gain_q8;
+    int             far_echo_peak;
+    uint64_t        far_echo_ms;
+    int             last_far_ref_peak;
 
     /* MIC6/MIC3 callback */
     iccoa_audio_mic_cb_t mic_cb;
@@ -3432,11 +3436,14 @@ static void *playback_worker_main(void *arg) {
             hb_rdrop  = ctx->ring_drops;
             uint64_t hb_mic_b = ctx->mic_bytes_captured;
             int hb_mic_pk = ctx->mic_window_peak;
+            int hb_aes_g  = ctx->mic_aes_gain_q8;
+            int hb_far_pk = ctx->last_far_ref_peak;
             ctx->mic_window_peak = 0;
+            ctx->last_far_ref_peak = 0;
             au_mutex_unlock(&ctx->mx);
             au_log("HB dev=%s conn=%d vact=%d vent=%d ms_ent=%d focus=%d muted=%d cmode=%d tel=%d aac_dec=%llu(err=%llu) "
                    "music_in=%llu ov_in=%llu pcm_KB=%llu tel_KB=%llu call_rx=%llu tel_req=%llu/%llu yld=%llu/%llu heal=%llu/%llu "
-                   "peak=%d tpeak=%d mic_KB=%llu mic_pk=%d urun=%llu write_err=%llu rdrop=%llu gdrop=%llu cdrop=%llu",
+                   "peak=%d tpeak=%d mic_KB=%llu mic_pk=%d aes_g=%d far_pk=%d urun=%llu write_err=%llu rdrop=%llu gdrop=%llu cdrop=%llu",
                    hb_dev, hb_conn, hb_vact, hb_vent, hb_ms_ent, hb_focus, hb_muted, hb_cmode, hb_tel,
                    (unsigned long long)hb_aac, (unsigned long long)hb_aerr,
                    (unsigned long long)hb_mus, (unsigned long long)hb_ov,
@@ -3446,6 +3453,7 @@ static void *playback_worker_main(void *arg) {
                    (unsigned long long)hb_yok, (unsigned long long)hb_yreq,
                    (unsigned long long)hb_aheal, (unsigned long long)hb_mheal,
                    hb_peak, hb_tpeak, (unsigned long long)(hb_mic_b / 1024ULL), hb_mic_pk,
+                   hb_aes_g, hb_far_pk,
                    (unsigned long long)hb_urun, (unsigned long long)hb_werr,
                    (unsigned long long)hb_rdrop, (unsigned long long)hb_gdrop, (unsigned long long)hb_cdrop);
         }
@@ -3654,8 +3662,14 @@ static void *mic_capture_worker_main(void *arg) {
     uint8_t buf[1280];
     uint8_t upmix_buf[2560];
     uint32_t silent_blocks = 0u;
+    uint32_t aes_cfg_tick = 0u;
+    bool aes_bypass = au_flag_exists(ICCOA_AUDIO_NO_MIC_AES_PATH);
+    int aes_gain_q8 = ICCOA_AUDIO_MIC_AES_QUIET_Q8;
     bool first_nz_logged = false;
     bool all_silent_warned = false;
+    if (aes_bypass) {
+        au_log("MIC AES bypassed (%s present)", ICCOA_AUDIO_NO_MIC_AES_PATH);
+    }
 
     while (!ctx->mic_stop) {
         ssize_t n = g_alsa.plugin_read(pcm, buf, want_bytes);
@@ -3697,6 +3711,10 @@ static void *mic_capture_worker_main(void *arg) {
                 }
             }
 
+            if ((aes_cfg_tick++ % 50u) == 0u) {
+                aes_bypass = au_flag_exists(ICCOA_AUDIO_NO_MIC_AES_PATH);
+            }
+
             const uint8_t *tx_ptr = buf;
             size_t tx_len = (size_t)n;
             if (hw_ch == 1 && want_ch == 2) {
@@ -3712,8 +3730,35 @@ static void *mic_capture_worker_main(void *arg) {
                 tx_len = n_samp * 4u;
             }
 
+            uint64_t now_m = au_ctx_now_ms(ctx);
+            int in_call = 0;
+            int far_ref = 0;
+            au_mutex_lock(&ctx->mx);
+            in_call = (ctx->call_session_active != 0 || ctx->call_voice_started != 0) ? 1 : 0;
+            if (in_call && ctx->far_echo_ms != 0u && now_m >= ctx->far_echo_ms) {
+                uint64_t age = now_m - ctx->far_echo_ms;
+                if (age <= (uint64_t)ICCOA_AUDIO_MIC_AES_HOLD_MS) {
+                    /* Linear tail decay over echo hold window (covers cabin acoustic delay + tail) */
+                    far_ref = (int)(((uint64_t)ctx->far_echo_peak *
+                                     ((uint64_t)ICCOA_AUDIO_MIC_AES_HOLD_MS - age)) /
+                                    (uint64_t)ICCOA_AUDIO_MIC_AES_HOLD_MS);
+                    if (age < 80u) far_ref = ctx->far_echo_peak;
+                }
+            }
+            if (far_ref > ctx->last_far_ref_peak) ctx->last_far_ref_peak = far_ref;
+            au_mutex_unlock(&ctx->mx);
+
+            int applied_g = 256;
+            if (in_call && !aes_bypass) {
+                applied_g = iccoa_audio_apply_mic_aes((int16_t *)tx_ptr, tx_len / 2u,
+                                                      far_ref, &aes_gain_q8);
+            } else {
+                aes_gain_q8 = ICCOA_AUDIO_MIC_AES_QUIET_Q8;
+            }
+
             au_mutex_lock(&ctx->mx);
             ctx->mic_bytes_captured += (uint64_t)tx_len;
+            ctx->mic_aes_gain_q8 = applied_g;
             if (blk_peak > ctx->mic_window_peak) ctx->mic_window_peak = blk_peak;
             iccoa_audio_mic_cb_t cb = ctx->mic_cb;
             void *u = ctx->mic_user;
@@ -4480,6 +4525,14 @@ static size_t mixer_pull_locked(iccoa_audio_t *ctx, int16_t *out_stereo, size_t 
     if ((int)peak_abs > ctx->window_peak_abs) {
         ctx->window_peak_abs = (int)peak_abs;
     }
+    if (call_duplex && peak_abs >= 300) {
+        if ((int)peak_abs >= ctx->far_echo_peak ||
+            ctx->far_echo_ms == 0u ||
+            (now_m >= ctx->far_echo_ms && (now_m - ctx->far_echo_ms) >= 60u)) {
+            ctx->far_echo_peak = (int)peak_abs;
+            ctx->far_echo_ms   = now_m;
+        }
+    }
     ctx->overlay_ducking_active = duck_active_any;
     ctx->mixed_frames_out += (uint64_t)num_frames;
     return num_frames;
@@ -4975,6 +5028,48 @@ void iccoa_audio_mic_stop(iccoa_audio_t *ctx) {
 
 bool iccoa_audio_is_mic_active(const iccoa_audio_t *ctx) {
     return (ctx && ctx->mic_active) ? true : false;
+}
+
+int iccoa_audio_apply_mic_aes(int16_t *samples, size_t n_samples,
+                              int far_ref_peak, int *io_gain_q8) {
+    if (!samples || n_samples == 0u) return io_gain_q8 ? *io_gain_q8 : 256;
+
+    int near_peak = au_compute_pcm_peak(samples, n_samples);
+    int cur_g = io_gain_q8 ? *io_gain_q8 : ICCOA_AUDIO_MIC_AES_QUIET_Q8;
+    if (cur_g < ICCOA_AUDIO_MIC_AES_ECHO_Q8) cur_g = ICCOA_AUDIO_MIC_AES_ECHO_Q8;
+    if (cur_g > 256) cur_g = 256;
+
+    int target_g = ICCOA_AUDIO_MIC_AES_QUIET_Q8;
+    if (far_ref_peak >= 600) {
+        int dt_thresh = (far_ref_peak * 65) / 100 + 1600;
+        if (near_peak >= dt_thresh && near_peak >= 2200) {
+            target_g = ICCOA_AUDIO_MIC_AES_DT_Q8;
+        } else {
+            target_g = ICCOA_AUDIO_MIC_AES_ECHO_Q8;
+        }
+    }
+
+    /* Smooth attack (fast duck on far echo) / gentle release (natural tail recovery) */
+    int alpha_q8 = (target_g < cur_g) ? 110 : 32;
+    int next_g = cur_g + (((target_g - cur_g) * alpha_q8) >> 8);
+    if (target_g < cur_g && next_g == cur_g) next_g--;
+    if (target_g > cur_g && next_g == cur_g) next_g++;
+    if (next_g < ICCOA_AUDIO_MIC_AES_ECHO_Q8) next_g = ICCOA_AUDIO_MIC_AES_ECHO_Q8;
+    if (next_g > 256) next_g = 256;
+
+    /* Per-sample Q8 linear ramp from cur_g -> next_g (zero step clicks) + 2:1 soft limiter */
+    for (size_t i = 0; i < n_samples; i++) {
+        int g = cur_g + (int)(((int64_t)(next_g - cur_g) * (int64_t)i) / (int64_t)n_samples);
+        int32_t v = ((int32_t)samples[i] * g) >> 8;
+        if (v > 20000)       v = 20000 + ((v - 20000) >> 1);
+        else if (v < -20000) v = -20000 + ((v + 20000) >> 1);
+        if (v > 24000)       v = 24000;
+        else if (v < -24000) v = -24000;
+        samples[i] = (int16_t)v;
+    }
+
+    if (io_gain_q8) *io_gain_q8 = next_g;
+    return next_g;
 }
 
 void iccoa_audio_set_volume(iccoa_audio_t *ctx, int vol_0_100) {
