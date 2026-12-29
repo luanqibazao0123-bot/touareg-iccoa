@@ -15,6 +15,19 @@
 
 <!-- VIDEO_DEMO_PLACEHOLDER_START -->
 <div align="center">
+  <a href="docs/media/touareg_iccoa_demo_oppo_720p.mp4" title="点击观看 / 下载最新实车演示视频（OPPO ColorOS 12.1 有线连接，720p MP4）">
+    <img src="docs/media/demo_oppo_preview.jpg" alt="大众途锐 CR7 原厂中控屏与液晶仪表 ICCOA CarLink 最新实车演示（OPPO ColorOS 12.1 / Android 12 有线连接、中控+仪表双屏地图、触控操作）" width="88%">
+  </a>
+  <br>
+  <sub>
+    <b>最新实车演示（OPPO）</b>：OPPO（ColorOS V12.1 / Android 12，骁龙 765G，8GB 运存）有线连接途锐 MH2p 车机，15 英寸中控屏 ICCOA CarLink（地图导航 + 音乐）+ 液晶仪表同步显示地图与触控操作演示<br>
+    ▶ <a href="docs/media/touareg_iccoa_demo_oppo_720p.mp4"><b>点击播放 / 下载最新实车演示视频（720p MP4，约 6.9 MB，58 秒）</b></a>
+  </sub>
+</div>
+
+<br>
+
+<div align="center">
   <a href="https://github.com/luanqibazao0123-bot/touareg-iccoa/releases/download/v1.9.2/touareg_iccoa_demo_720p.mp4" title="点击观看 / 下载带原车音频的 720p 完整实车演示视频（MP4）">
     <img src="docs/media/demo_preview.gif" alt="大众途锐 CR7 原厂中控屏 ICCOA CarLink 实车演示（网易云音乐 + 高德地图路线规划 + 原生触控）" width="88%">
   </a>
